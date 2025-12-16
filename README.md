@@ -8,3 +8,5 @@ A hybrid computer vision system that estimates eye gaze coordinates on a screen.
 - CNN-based face detection using MediaPipe
 - Runs at ~160 FPS on CPU
 - Modular, reusable architecture
+
+## Step 3 - Face Landmarks detection

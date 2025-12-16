@@ -2,19 +2,22 @@ import cv2
 
 from camera.webcam import Webcam
 from face.detector import FaceDetector
+from face.landmarks import FaceLandmarkDetector
 from utils.fps import FPSCounter
 
 
 def main():
     webcam = Webcam()
-    face_detector = FaceDetector(min_confidence=0.6)
+    face_detector = FaceDetector()
+    landmark_detector = FaceLandmarkDetector()
     fps_counter = FPSCounter()
 
     while True:
         frame = webcam.read()
         bbox = face_detector.detect(frame)
+        landmarks = landmark_detector.detect(frame)
         fps = fps_counter.update()
-
+        
         if bbox:
             cv2.rectangle(
                 frame,
@@ -23,6 +26,10 @@ def main():
                 (0, 255, 0),
                 2,
             )
+
+        if landmarks is not None:
+            for (x, y) in landmarks:
+                cv2.circle(frame, (x, y), 1, (0, 255, 255), -1)
 
         cv2.putText(
             frame,
@@ -34,7 +41,7 @@ def main():
             2,
         )
 
-        cv2.imshow("Eye Gaze Tracking - Face Detection", frame)
+        cv2.imshow("Eye Gaze Tracking - Face Landmarks", frame)
 
         if cv2.waitKey(1) & 0xFF == 27:
             break

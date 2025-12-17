@@ -33,3 +33,15 @@ A hybrid computer vision system that estimates eye gaze coordinates on a screen.
 - Extracts normalized eye images for further analysis.
 
 - Computes feature vectors representing eye characteristics.
+
+## Step 5 - Gaze Mapping & Calibration
+
+- Automatically detects screen resolution and guides the user through a grid-based sequence, capturing multi-frame feature vectors per target to minimize input noise.
+
+- Learns a mapping from high-dimensional eye-head features to precise (x, y) screen coordinates using a supervised dataset.
+
+- Synthesizes head pose, pupil centroids, and corner vectors. The system supports multiple configurations, including **per-eye** tracking or **combined-eye** models.
+
+- Trains and compares various regression architectures—including **Linear**, **Ridge**, and **Multilayer Perceptron (MLP)**—to find the optimal balance between accuracy and inference speed.
+
+- Applies StandardScaler normalization and L2 regularization to prevent overfitting, using cross-validation to select the most reliable mapping for each specific user and environment.

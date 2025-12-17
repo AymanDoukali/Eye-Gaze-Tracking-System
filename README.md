@@ -23,3 +23,13 @@ A hybrid computer vision system that estimates eye gaze coordinates on a screen.
 - Recovers the pose by solving the Perspective-n-Point (PnP) problem, which calculates the rotation and translation of the head relative to the camera.
 
 - Outputs Yaw, Pitch, and Roll angles to quantify exactly how the head is tilted or turned.
+
+## Step 4 - Eye Features Extraction
+
+- Computes Eye Aspect Ratio (EAR) to detect blinking.
+
+- Estimates pupil center using image processing techniques.
+
+- Extracts normalized eye images for further analysis.
+
+- Computes feature vectors representing eye characteristics.

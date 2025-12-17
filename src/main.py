@@ -1,10 +1,12 @@
 import cv2
+import numpy as np
 
 from camera.webcam import Webcam
 from face.detector import FaceDetector
 from face.landmarks import FaceLandmarkDetector
 from utils.fps import FPSCounter
 from vision.head_pose_estimator import HeadPoseEstimator
+from vision.eye_features_extractor import EyeFeatureExtractor
 
 
 def main():
@@ -12,6 +14,7 @@ def main():
     face_detector = FaceDetector()
     landmark_detector = FaceLandmarkDetector()
     fps_counter = FPSCounter()
+    eye_extractor = EyeFeatureExtractor()
 
     while True:
         frame = webcam.read()
@@ -45,6 +48,18 @@ def main():
                     2
                 )
 
+            eye_features = eye_extractor.extract(landmarks, frame)
+
+            if eye_features.is_blinking:
+                continue  # skip frame
+
+            feature_vector = np.concatenate([
+            eye_features.pupil_center,
+            [eye_features.ear],
+            eye_features.corner_vector,
+            [pose['yaw'], pose['pitch'], pose['roll']]
+            ])
+
         cv2.putText(
             frame,
             f"FPS: {int(fps)}",
@@ -59,6 +74,7 @@ def main():
 
         if cv2.waitKey(1) & 0xFF == 27:
             break
+
 
     webcam.release()
     cv2.destroyAllWindows()

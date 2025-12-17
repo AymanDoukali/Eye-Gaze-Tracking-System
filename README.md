@@ -9,4 +9,17 @@ A hybrid computer vision system that estimates eye gaze coordinates on a screen.
 - Runs at ~160 FPS on CPU
 - Modular, reusable architecture
 
-## Step 3 - Face Landmarks detection
+## Step 2 - Face Landmarks detection
+
+- MediaPipe Face Mesh for 468 3D face landmarks
+- Runs at ~70 FPS on CPU
+
+## Step 3 - Head Pose Estimation
+
+- Uses classical computer vision geometry to determine the position of the user's head in 3D space.
+
+- Maps a selection of stable 2D facial landmarks (from the webcam) to a canonical 3D face model.
+
+- Recovers the pose by solving the Perspective-n-Point (PnP) problem, which calculates the rotation and translation of the head relative to the camera.
+
+- Outputs Yaw, Pitch, and Roll angles to quantify exactly how the head is tilted or turned.

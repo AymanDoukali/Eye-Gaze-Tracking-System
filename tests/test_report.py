@@ -18,7 +18,7 @@ def make_session(path, seed, raw=True, noise=0.01):
         extra = np.tile([0.0, 0, 0, -40, 100, 100, 0.3], (45, 1)) + rng.normal(scale=0.01, size=(45, 7))
         rec = np.c_[ts, vec, extra]
         assert s.add_point(rec[ts > 0.7, 1:7], raw=rec if raw else None)
-    s.save_raw(path, posture="free", settle_s=0.7)
+    s.save_raw(path, posture="free", settle_s=0.7, cam_fps=29.6)
 
 
 def test_full_report_on_a_session_with_frames(tmp_path):
@@ -31,6 +31,7 @@ def test_full_report_on_a_session_with_frames(tmp_path):
     # averaging white noise over 5 frames must reduce the jitter
     assert m["jitter_k5_px"] < m["jitter_k1_px"]
     assert 95 < m["eye_w_right_px"] < 105
+    assert "30 images/s" in md
 
 
 def test_session_without_frames_still_reports_the_model(tmp_path):

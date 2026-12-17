@@ -1,3 +1,5 @@
+import time
+
 import cv2
 
 from gazetrack.config import CAMERA_SIZE
@@ -20,6 +22,16 @@ class Webcam:
         if not ok:
             raise RuntimeError("Failed to read a frame from the camera")
         return cv2.flip(frame, 1)
+
+    def measure_fps(self, seconds: float = 1.5) -> float:
+        """Frames per second the camera really delivers. Drivers can silently drop to ~7.5 fps
+        (e.g. dim light with auto-exposure), which makes calibration slow and noisy."""
+        for _ in range(3):
+            self.cap.read()  # warm-up
+        start, n = time.perf_counter(), 0
+        while time.perf_counter() - start < seconds:
+            n += self.cap.read()[0]
+        return n / (time.perf_counter() - start)
 
     def release(self) -> None:
         self.cap.release()

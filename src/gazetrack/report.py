@@ -39,6 +39,7 @@ def load_session(path) -> dict:
         "Y": np.vstack([d["train_targets"], d["val_targets"]]),
         "posture": str(d["posture"]) if "posture" in d else "non renseignée",
         "settle": float(d["settle_s"]) if "settle_s" in d else 0.7,
+        "cam_fps": float(d["cam_fps"]) if "cam_fps" in d else float("nan"),
         "raw": None,
     }
     if "raw" in d:
@@ -112,7 +113,9 @@ def build_report(paths) -> tuple[str, dict]:
     # 1 -- session
     md += ["## 1. Session", ""]
     rows = [["Écran", f"{S[0]:.0f}×{S[1]:.0f} px (diagonale {diag:.0f} px)"],
-            ["Posture", cur["posture"]], ["Points", len(Y)]]
+            ["Posture", cur["posture"]], ["Points", len(Y)],
+            ["Cadence de la caméra mesurée avant la calibration",
+             "non mesurée" if np.isnan(cur["cam_fps"]) else f"{cur['cam_fps']:.0f} images/s"]]
     r = cur["raw"]
     if r:
         t_all = np.concatenate([f[:, 0] for f in r["frames"]])

@@ -9,6 +9,7 @@ MODEL_TASK_URL = (
 )
 
 CAMERA_SIZE = (1280, 720)
+MIN_CAMERA_FPS = 20  # below this the calibration is advised against (informational, never blocking)
 
 MLFLOW_URI = f"sqlite:///{ROOT / 'mlflow.db'}"  # dev tool: scripts/experiments.py, demo, UI
 MLFLOW_EXPERIMENT = "gazetrack-calibration"

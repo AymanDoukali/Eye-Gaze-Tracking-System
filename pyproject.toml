@@ -1,0 +1,32 @@
+[project]
+name = "gazetrack"
+version = "0.1.0"
+description = "Approximate on-screen gaze estimation from a webcam (MediaPipe + calibrated regression)."
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = { file = "LICENSE" }
+dependencies = [
+    "mediapipe>=0.10.30",
+    "opencv-python>=4.9",
+    "numpy>=1.26",
+    "scikit-learn>=1.4",
+    "joblib>=1.3",
+    "screeninfo>=0.8",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gazetrack"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests", "demo", "scripts"]

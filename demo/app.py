@@ -74,7 +74,7 @@ def log_to_mlflow(session, model, report, raw_path):
             mlflow.log_params({"screen": f"{session.screen_size[0]}x{session.screen_size[1]}",
                                "n_train": len(session.X_train), "n_val": len(session.X_val),
                                "n_features": len(session.X_train[0]),
-                               "degree": model.degree, "alpha": model.alpha})
+                               "alpha": model.alpha})
             mlflow.log_metrics({"val_median_px": report.median_px, "val_p90_px": report.p90_px,
                                 "val_median_pct": report.median_pct, "val_p90_pct": report.p90_pct,
                                 "cv_error_px": model.cv_error_px})
@@ -103,7 +103,7 @@ def calibrate(cam, tracker, screen):
     session.save_raw(raw_path)
     model.save(DATA / "model.joblib")
     log_to_mlflow(session, model, report, raw_path)
-    print(report, f"| degree={model.degree} alpha={model.alpha} cv={model.cv_error_px:.0f}px")
+    print(report, f"| alpha={model.alpha} cv={model.cv_error_px:.0f}px")
     advice = ["Precision faible: 'r' pour recalibrer"] if report.median_pct > WARN_PCT else []
     key = wait_key(screen, [str(report), *advice, "Espace: demarrer   r: recalibrer"], {32, ord("r")})
     return None if key is None else (model if key == 32 else calibrate(cam, tracker, screen))

@@ -3,18 +3,17 @@
     uv run python scripts/experiments.py
     uv run mlflow ui --backend-store-uri sqlite:///mlflow.db
 
-Metric = leave-one-point-out error over all 25 targets of a session (px), best (degree, alpha).
+Metric = leave-one-point-out error over all 25 targets of a session (px), best alpha.
 Sessions recorded with the old 10-feature layout are cut to the 6 first columns (same meaning).
 """
 import glob
-from itertools import product
 
 import mlflow
 import numpy as np
 from sklearn.model_selection import LeaveOneOut, cross_val_predict
 
 from gazetrack.config import MLFLOW_EXPERIMENT, MLFLOW_URI, ROOT
-from gazetrack.model import ALPHAS, DEGREES, build_pipeline
+from gazetrack.model import ALPHAS, build_pipeline
 
 N_FEATURES = 6  # iris u,v right, u,v left, head forward x,y
 VARIANTS = {
@@ -24,8 +23,8 @@ VARIANTS = {
 }
 
 
-def loo_errors(X, Y, screen, degree, alpha):
-    pred = cross_val_predict(build_pipeline(degree, alpha), X, Y / screen, cv=LeaveOneOut())
+def loo_errors(X, Y, screen, alpha):
+    pred = cross_val_predict(build_pipeline(alpha), X, Y / screen, cv=LeaveOneOut())
     return np.linalg.norm((pred - Y / screen) * screen, axis=1)
 
 
@@ -40,18 +39,18 @@ def main():
         session = path.split("calibration-")[-1].removesuffix(".npz")
         for name, select in VARIANTS.items():
             Xv = select(X)
-            err, degree, alpha = min(
-                ((loo_errors(Xv, Y, screen, g, a), g, a) for g, a in product(DEGREES, ALPHAS)),
+            err, alpha = min(
+                ((loo_errors(Xv, Y, screen, a), a) for a in ALPHAS),
                 key=lambda r: np.median(r[0]),
             )
             with mlflow.start_run(run_name=f"{session}/{name}", tags={"source": "offline"}):
                 mlflow.log_params({"session": session, "features": name, "n_features": Xv.shape[1],
-                                   "degree": degree, "alpha": alpha, "n_points": len(Xv)})
+                                   "alpha": alpha, "n_points": len(Xv)})
                 mlflow.log_metrics({"loo_median_px": float(np.median(err)),
                                     "loo_mean_px": float(err.mean()),
                                     "loo_p90_px": float(np.percentile(err, 90))})
             print(f"{session} {name:14s} median {np.median(err):4.0f}px mean {err.mean():4.0f}px "
-                  f"(deg {degree}, alpha {alpha})", flush=True)
+                  f"(alpha {alpha})", flush=True)
 
 
 if __name__ == "__main__":

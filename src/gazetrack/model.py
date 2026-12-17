@@ -27,13 +27,16 @@ class GazeModel:
         self.pipeline = None
         self.alpha = self.cv_error_px = None
 
-    def fit(self, X: np.ndarray, Y_px: np.ndarray, groups: np.ndarray) -> GazeModel:
+    def fit(self, X: np.ndarray, Y_px: np.ndarray, groups: np.ndarray | None = None,
+            folds: list | None = None) -> GazeModel:
+        """`groups`: one id per sample (leave-one-group-out CV). Or `folds`: explicit
+        (train_idx, test_idx) pairs whose test sets partition the samples (blocked CV)."""
         scale = np.array(self.screen_size, dtype=float)
         Y = np.asarray(Y_px, dtype=float) / scale
-        logo = LeaveOneGroupOut()
+        cv, kw = (folds, {}) if folds is not None else (LeaveOneGroupOut(), {"groups": groups})
         best = (np.inf, None)
         for alpha in ALPHAS:
-            pred = cross_val_predict(build_pipeline(alpha), X, Y, groups=groups, cv=logo)
+            pred = cross_val_predict(build_pipeline(alpha), X, Y, cv=cv, **kw)
             err = np.linalg.norm((pred - Y) * scale, axis=1).mean()
             if err < best[0]:
                 best = (err, alpha)

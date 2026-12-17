@@ -1,0 +1,39 @@
+import numpy as np
+
+from gazetrack.model import GazeModel
+
+SCREEN = (1920, 1080)
+
+
+def _data(n_points=20, frames=5, noise=0.01, seed=0):
+    rng = np.random.default_rng(seed)
+    pts = rng.uniform(0, 1, (n_points, 2))
+    P = np.repeat(pts, frames, axis=0)
+    # features: noisy affine function of the target position + 2 nuisance dimensions
+    X = np.c_[0.3 * P[:, 0] + 0.1, 0.5 * P[:, 1] - 0.2, rng.normal(size=(len(P), 2))]
+    X[:, :2] += rng.normal(scale=noise, size=(len(P), 2))
+    return X, P * SCREEN, np.repeat(np.arange(n_points), frames)
+
+
+def test_recovers_affine_mapping():
+    X, Y, g = _data()
+    model = GazeModel(SCREEN).fit(X, Y, g)
+    Xt, Yt, _ = _data(seed=1)
+    err = np.linalg.norm(model.predict(Xt) - Yt, axis=1).mean()
+    assert err < 60  # px, on a 1920x1080 screen
+    assert model.cv_error_px < 80
+
+
+def test_predictions_clipped_to_screen():
+    X, Y, g = _data()
+    model = GazeModel(SCREEN).fit(X, Y, g)
+    out = model.predict(X * 100)
+    assert (out >= 0).all() and (out[:, 0] <= SCREEN[0] - 1).all() and (out[:, 1] <= SCREEN[1] - 1).all()
+
+
+def test_save_load_roundtrip(tmp_path):
+    X, Y, g = _data()
+    model = GazeModel(SCREEN).fit(X, Y, g)
+    model.save(tmp_path / "m.joblib")
+    loaded = GazeModel.load(tmp_path / "m.joblib")
+    np.testing.assert_allclose(loaded.predict(X), model.predict(X))

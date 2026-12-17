@@ -8,14 +8,13 @@ import numpy as np
 from gazetrack.config import EAR_BLINK_THRESHOLD, EYE_CORNERS, EYE_EAR, IRIS_CENTER
 
 FEATURE_NAMES = (
-    "iris_u_right", "iris_v_right", "iris_u_left", "iris_v_left",
-    "head_fwd_x", "head_fwd_y", "head_roll", "head_tx", "head_ty", "head_tz",
+    "iris_u_right", "iris_v_right", "iris_u_left", "iris_v_left", "head_fwd_x", "head_fwd_y",
 )
 
 
 @dataclass
 class Features:
-    vector: np.ndarray  # (10,) input of the gaze model
+    vector: np.ndarray  # (6,) input of the gaze model
     ear: float          # mean eye aspect ratio, used for blink rejection only
 
     @property
@@ -42,10 +41,10 @@ def iris_position(left_corner: np.ndarray, right_corner: np.ndarray, iris: np.nd
 
 
 def head_pose_features(pose: np.ndarray) -> np.ndarray:
-    """6 wrap-free pose features from MediaPipe's 4x4 face transform: two components of the
-    head's forward axis (~yaw/pitch), one of its side axis (~roll), and the translation."""
-    R, t = pose[:3, :3], pose[:3, 3]
-    return np.array([R[0, 2], R[1, 2], R[1, 0], *t])
+    """Two wrap-free pose features from MediaPipe's 4x4 face transform: x and y components of the
+    head's forward axis (~yaw, ~pitch). Roll and translation were tried and did not improve the
+    validation error on recorded sessions (see git history, step 7)."""
+    return pose[:2, 2].copy()
 
 
 def extract_features(points: np.ndarray, pose: np.ndarray) -> Features:

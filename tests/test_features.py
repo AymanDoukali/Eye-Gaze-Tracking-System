@@ -32,6 +32,11 @@ def test_ear_open_vs_closed():
 
 
 def test_head_pose_identity_has_zero_angles():
+    assert np.allclose(head_pose_features(np.eye(4)), [0, 0])
+
+
+def test_head_turn_changes_forward_axis():
+    th = np.deg2rad(20)  # yaw: rotation around the vertical axis
     pose = np.eye(4)
-    pose[:3, 3] = [1, 2, 30]
-    assert np.allclose(head_pose_features(pose), [0, 0, 0, 1, 2, 30])
+    pose[:3, :3] = [[np.cos(th), 0, np.sin(th)], [0, 1, 0], [-np.sin(th), 0, np.cos(th)]]
+    assert np.allclose(head_pose_features(pose), [np.sin(th), 0])

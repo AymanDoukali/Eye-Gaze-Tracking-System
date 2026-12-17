@@ -13,7 +13,7 @@ DEGREES = (1, 2)
 ALPHAS = (0.01, 0.1, 1.0, 10.0, 100.0)
 
 
-def _pipeline(degree: int, alpha: float):
+def build_pipeline(degree: int, alpha: float):
     return make_pipeline(
         StandardScaler(), PolynomialFeatures(degree, include_bias=False), Ridge(alpha=alpha)
     )
@@ -38,12 +38,12 @@ class GazeModel:
         logo = LeaveOneGroupOut()
         best = (np.inf, None, None)
         for degree, alpha in product(DEGREES, ALPHAS):
-            pred = cross_val_predict(_pipeline(degree, alpha), X, Y, groups=groups, cv=logo)
+            pred = cross_val_predict(build_pipeline(degree, alpha), X, Y, groups=groups, cv=logo)
             err = np.linalg.norm((pred - Y) * scale, axis=1).mean()
             if err < best[0]:
                 best = (err, degree, alpha)
         self.cv_error_px, self.degree, self.alpha = best
-        self.pipeline = _pipeline(self.degree, self.alpha).fit(X, Y)
+        self.pipeline = build_pipeline(self.degree, self.alpha).fit(X, Y)
         return self
 
     def predict(self, X: np.ndarray) -> np.ndarray:

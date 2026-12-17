@@ -15,7 +15,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.5"]
+dev = [
+    "mlflow>=3.18.2",
+    "pytest>=8",
+ "ruff>=0.5",
+]
 
 [build-system]
 requires = ["hatchling"]

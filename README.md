@@ -50,6 +50,16 @@ demo/app.py      full-screen calibration + live dot
 tests/           pytest on synthetic data (no webcam needed)
 ```
 
+## Experiments (MLflow)
+
+Compare feature sets / hyper-parameters on the recorded sessions in `data/`, one run per
+(session, variant), tracked in `mlflow.db`:
+
+```
+uv run python scripts/experiments.py
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db
+```
+
 ## Develop
 
 ```

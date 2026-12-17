@@ -6,3 +6,5 @@ __pycache__/
 models/*.task
 data/
 notes.txt
+mlflow.db
+mlruns/

@@ -10,6 +10,9 @@ MODEL_TASK_URL = (
 
 CAMERA_SIZE = (1280, 720)
 
+MLFLOW_URI = f"sqlite:///{ROOT / 'mlflow.db'}"  # dev tool: scripts/experiments.py, demo, UI
+MLFLOW_EXPERIMENT = "gazetrack-calibration"
+
 # Eye corners as seen in the image: (image-left corner, image-right corner).
 # "right" eye = the subject's right eye, which appears on the left of the image.
 EYE_CORNERS = {"right": (33, 133), "left": (362, 263)}

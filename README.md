@@ -52,13 +52,17 @@ tests/           pytest on synthetic data (no webcam needed)
 
 ## Experiments (MLflow)
 
-Compare feature sets / hyper-parameters on the recorded sessions in `data/`, one run per
-(session, variant), tracked in `mlflow.db`:
+Every calibration made in the demo is logged (parameters, validation error on the 5 unseen
+points, raw samples as artifact). Feature sets / hyper-parameters can be compared offline on all
+recorded sessions, one run per (session, variant):
 
 ```
 uv run python scripts/experiments.py
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db
+uv run python scripts/mlflow_ui.py          # http://127.0.0.1:5000
 ```
+
+Use `scripts/mlflow_ui.py`, not `mlflow ui`: on machines where Windows maps `.js` to `text/plain`
+(registry key `HKCU\Software\Classes\.js`), plain `mlflow ui` shows a blank page.
 
 ## Develop
 

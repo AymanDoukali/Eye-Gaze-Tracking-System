@@ -13,7 +13,7 @@ import mlflow
 import numpy as np
 from sklearn.model_selection import LeaveOneOut, cross_val_predict
 
-from gazetrack.config import ROOT
+from gazetrack.config import MLFLOW_EXPERIMENT, MLFLOW_URI, ROOT
 from gazetrack.model import ALPHAS, DEGREES, build_pipeline
 
 N_FEATURES = 6  # iris u,v right, u,v left, head forward x,y
@@ -30,8 +30,8 @@ def loo_errors(X, Y, screen, degree, alpha):
 
 
 def main():
-    mlflow.set_tracking_uri(f"sqlite:///{ROOT / 'mlflow.db'}")
-    mlflow.set_experiment("gazetrack-calibration")
+    mlflow.set_tracking_uri(MLFLOW_URI)
+    mlflow.set_experiment(MLFLOW_EXPERIMENT)
     for path in sorted(glob.glob(str(ROOT / "data" / "calibration-*.npz"))):
         d = np.load(path)
         X = np.vstack([d["X_train"], d["X_val"]])[:, :N_FEATURES]
@@ -44,7 +44,7 @@ def main():
                 ((loo_errors(Xv, Y, screen, g, a), g, a) for g, a in product(DEGREES, ALPHAS)),
                 key=lambda r: np.median(r[0]),
             )
-            with mlflow.start_run(run_name=f"{session}/{name}"):
+            with mlflow.start_run(run_name=f"{session}/{name}", tags={"source": "offline"}):
                 mlflow.log_params({"session": session, "features": name, "n_features": Xv.shape[1],
                                    "degree": degree, "alpha": alpha, "n_points": len(Xv)})
                 mlflow.log_metrics({"loo_median_px": float(np.median(err)),

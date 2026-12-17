@@ -10,7 +10,7 @@ from screeninfo import get_monitors
 
 from gazetrack import CalibrationSession, GazeModel, GazeTracker
 from gazetrack.camera import Webcam
-from gazetrack.config import ROOT
+from gazetrack.config import MLFLOW_EXPERIMENT, MLFLOW_URI, ROOT
 
 DATA = ROOT / "data"
 WIN = "gazetrack"
@@ -62,6 +62,27 @@ def capture_point(cam, tracker, screen, target, progress):
             return np.array(frames)
 
 
+def log_to_mlflow(session, model, report, raw_path):
+    """Record the calibration in MLflow (dev dependency: skipped if missing, never breaks the demo)."""
+    try:
+        import mlflow
+
+        mlflow.set_tracking_uri(MLFLOW_URI)
+        mlflow.set_experiment(MLFLOW_EXPERIMENT)
+        with mlflow.start_run(run_name=raw_path.stem.removeprefix("calibration-") + "/demo",
+                              tags={"source": "demo"}):
+            mlflow.log_params({"screen": f"{session.screen_size[0]}x{session.screen_size[1]}",
+                               "n_train": len(session.X_train), "n_val": len(session.X_val),
+                               "n_features": len(session.X_train[0]),
+                               "degree": model.degree, "alpha": model.alpha})
+            mlflow.log_metrics({"val_median_px": report.median_px, "val_p90_px": report.p90_px,
+                                "val_median_pct": report.median_pct, "val_p90_pct": report.p90_pct,
+                                "cv_error_px": model.cv_error_px})
+            mlflow.log_artifact(str(raw_path))  # raw samples: re-usable by scripts/experiments.py
+    except Exception as exc:  # noqa: BLE001 - tracking is optional
+        print(f"MLflow logging skipped: {exc}")
+
+
 def calibrate(cam, tracker, screen):
     """Returns the fitted model, or None if the user aborted."""
     session = CalibrationSession(screen)
@@ -78,8 +99,10 @@ def calibrate(cam, tracker, screen):
     model, report = session.fit()
     DATA.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    session.save_raw(DATA / f"calibration-{stamp}.npz")
+    raw_path = DATA / f"calibration-{stamp}.npz"
+    session.save_raw(raw_path)
     model.save(DATA / "model.joblib")
+    log_to_mlflow(session, model, report, raw_path)
     print(report, f"| degree={model.degree} alpha={model.alpha} cv={model.cv_error_px:.0f}px")
     advice = ["Precision faible: 'r' pour recalibrer"] if report.median_pct > WARN_PCT else []
     key = wait_key(screen, [str(report), *advice, "Espace: demarrer   r: recalibrer"], {32, ord("r")})

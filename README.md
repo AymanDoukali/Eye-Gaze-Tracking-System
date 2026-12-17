@@ -1,47 +1,65 @@
-# Eye-gaze-Tracking-System
+# gazetrack
 
-A hybrid computer vision system that estimates eye gaze coordinates on a screen.
+Estimate **approximately where you look on screen** with a plain webcam (Windows, single screen).
 
-## Step 1 – Face Detection
+Pipeline: MediaPipe Face Landmarker (478 landmarks incl. iris + head pose) → per-eye iris position
+in the eye's own frame + head pose → ridge regression calibrated on your own gaze → One Euro
+smoothing.
 
-- Real-time webcam capture using OpenCV
-- CNN-based face detection using MediaPipe
-- Runs at ~160 FPS on CPU
-- Modular, reusable architecture
+> Precision: **not measured yet.** A webcam without infrared typically gives 2-5° of visual angle
+> (roughly 100-250 px on a laptop at 50 cm): good for "which zone of the screen", not for small
+> buttons. The demo prints the real error on 5 unseen points after each calibration.
 
-## Step 2 - Face Landmarks detection
+## Install
 
-- MediaPipe Face Mesh for 468 3D face landmarks
-- Runs at ~70 FPS on CPU
+```
+uv sync
+uv run python scripts/download_model.py   # fetches models/face_landmarker.task (3.8 MB)
+```
 
-## Step 3 - Head Pose Estimation
+## Demo
 
-- Uses classical computer vision geometry to determine the position of the user's head in 3D space.
+```
+uv run python demo/app.py                 # calibrate (25 points, ~1 min), then live tracking
+uv run python demo/app.py --load          # reuse data/model.joblib, skip calibration
+```
 
-- Maps a selection of stable 2D facial landmarks (from the webcam) to a canonical 3D face model.
+Sit ~50 cm from the screen, head upright, in front of a light source (not behind you). Move only
+your eyes during calibration. Keys: `Space` continue, `r` recalibrate, `Esc` quit.
+Each calibration saves its raw samples to `data/calibration-*.npz` for offline tuning.
 
-- Recovers the pose by solving the Perspective-n-Point (PnP) problem, which calculates the rotation and translation of the head relative to the camera.
+## Library
 
-- Outputs Yaw, Pitch, and Roll angles to quantify exactly how the head is tilted or turned.
+```python
+from gazetrack import GazeModel, GazeTracker
+from gazetrack.camera import Webcam
 
-## Step 4 - Eye Features Extraction
+tracker = GazeTracker(screen_size=(1920, 1080), model=GazeModel.load("data/model.joblib"))
+with Webcam() as cam:
+    est = tracker.estimate(cam.read())   # GazeEstimate(x, y, blinking) or None (no face)
+```
 
-- Computes Eye Aspect Ratio (EAR) to detect blinking.
+To calibrate from your own UI: `CalibrationSession` (targets, per-point `add_point(frames)` with
+`tracker.observe(frame).vector` frames, then `fit()` → model + `ErrorReport`). See `demo/app.py`.
 
-- Estimates pupil center using image processing techniques.
+## Layout
 
-- Extracts normalized eye images for further analysis.
+```
+src/gazetrack/   camera, landmarks, features, filters, model, calibration, tracker
+demo/app.py      full-screen calibration + live dot
+tests/           pytest on synthetic data (no webcam needed)
+```
 
-- Computes feature vectors representing eye characteristics.
+## Develop
 
-## Step 5 - Gaze Mapping & Calibration
+```
+uv run pytest
+uv run ruff check .
+```
 
-- Automatically detects screen resolution and guides the user through a grid-based sequence, capturing multi-frame feature vectors per target to minimize input noise.
+## Known limits
 
-- Learns a mapping from high-dimensional eye-head features to precise (x, y) screen coordinates using a supervised dataset.
-
-- Synthesizes head pose, pupil centroids, and corner vectors. The system supports multiple configurations, including **per-eye** tracking or **combined-eye** models.
-
-- Trains and compares various regression architectures—including **Linear**, **Ridge**, and **Multilayer Perceptron (MLP)**—to find the optimal balance between accuracy and inference speed.
-
-- Applies StandardScaler normalization and L2 regularization to prevent overfitting, using cross-validation to select the most reliable mapping for each specific user and environment.
+- One face, one screen, Windows (DirectShow camera, DPI call in the demo).
+- The head must stay roughly where it was during calibration; head pose is a model input but it
+  only compensates small moves. Recalibrate (`r`) after changing seat or lighting.
+- Glasses reflections and low light degrade the iris landmarks.

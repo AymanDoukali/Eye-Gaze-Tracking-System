@@ -1,0 +1,42 @@
+import numpy as np
+
+from gazetrack.features import eye_aspect_ratio, head_pose_features, iris_position
+
+L, R = np.array([0.0, 0.0]), np.array([30.0, 0.0])
+
+
+def test_iris_centered_is_zero():
+    assert iris_position(L, R, np.array([15.0, 0.0])) == (0.0, 0.0)
+
+
+def test_iris_right_and_down_are_positive():
+    u, v = iris_position(L, R, np.array([21.0, 3.0]))
+    assert np.isclose(u, 0.2) and np.isclose(v, 0.1)
+
+
+def test_iris_invariant_to_scale_translation_and_roll():
+    base = iris_position(L, R, np.array([21.0, 3.0]))
+    th = np.deg2rad(25)
+    rot = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    def f(p):
+        return 2.5 * rot @ p + np.array([100.0, -40.0])
+
+    assert np.allclose(iris_position(f(L), f(R), f(np.array([21.0, 3.0]))), base)
+
+
+def test_ear_open_vs_closed():
+    open_eye = np.array([[0, 0], [10, -6], [20, -6], [30, 0], [20, 6], [10, 6]], float)
+    closed = open_eye * [1, 0.05]
+    assert eye_aspect_ratio(open_eye) > 0.3
+    assert eye_aspect_ratio(closed) < 0.18
+
+
+def test_head_pose_identity_has_zero_angles():
+    assert np.allclose(head_pose_features(np.eye(4)), [0, 0])
+
+
+def test_head_turn_changes_forward_axis():
+    th = np.deg2rad(20)  # yaw: rotation around the vertical axis
+    pose = np.eye(4)
+    pose[:3, :3] = [[np.cos(th), 0, np.sin(th)], [0, 1, 0], [-np.sin(th), 0, np.cos(th)]]
+    assert np.allclose(head_pose_features(pose), [np.sin(th), 0])

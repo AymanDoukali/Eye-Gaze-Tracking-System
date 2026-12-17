@@ -1,0 +1,143 @@
+"""Full-screen demo: calibrate, then show a live gaze dot. Run: uv run python demo/app.py"""
+import argparse
+import ctypes
+import time
+from datetime import datetime
+
+import cv2
+import numpy as np
+from screeninfo import get_monitors
+
+from gazetrack import CalibrationSession, GazeModel, GazeTracker
+from gazetrack.camera import Webcam
+from gazetrack.config import ROOT
+
+DATA = ROOT / "data"
+WIN = "gazetrack"
+SETTLE_S = 0.7      # time for the eye to reach the target before recording
+FRAMES = 30         # valid frames recorded per target
+POINT_TIMEOUT_S = 5.0
+MAX_RETRIES = 3
+WARN_PCT = 8.0      # median validation error (% of diagonal) above which we advise redoing
+
+
+def text(canvas, lines, y0=None, color=(255, 255, 255)):
+    h, w = canvas.shape[:2]
+    y = y0 if y0 is not None else h // 2 - 20 * len(lines)
+    for line in lines:
+        size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)[0]
+        cv2.putText(canvas, line, ((w - size[0]) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, color, 2)
+        y += 45
+
+
+def wait_key(screen, lines, keys):
+    canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
+    text(canvas, lines)
+    cv2.imshow(WIN, canvas)
+    while True:
+        k = cv2.waitKey(50) & 0xFF
+        if k == 27:
+            return None
+        if k in keys:
+            return k
+
+
+def capture_point(cam, tracker, screen, target, progress):
+    """Show one target, record FRAMES valid feature vectors. Returns array, or None on Esc."""
+    w, h = screen
+    frames, start = [], time.monotonic()
+    while True:
+        feats = tracker.observe(cam.read())  # keep the landmarker running during the settle time
+        elapsed = time.monotonic() - start
+        canvas = np.zeros((h, w, 3), np.uint8)
+        radius = int(30 - 22 * min(elapsed / SETTLE_S, 1))  # shrinking dot = "look here"
+        cv2.circle(canvas, (int(target[0]), int(target[1])), radius, (0, 255, 255), -1)
+        text(canvas, [progress], y0=40)
+        cv2.imshow(WIN, canvas)
+        if cv2.waitKey(1) & 0xFF == 27:
+            return None
+        if elapsed > SETTLE_S and feats is not None and not feats.blinking:
+            frames.append(feats.vector)
+        if len(frames) >= FRAMES or elapsed > POINT_TIMEOUT_S:
+            return np.array(frames)
+
+
+def calibrate(cam, tracker, screen):
+    """Returns the fitted model, or None if the user aborted."""
+    session = CalibrationSession(screen)
+    for i, target in enumerate(session.targets):
+        for _ in range(MAX_RETRIES):
+            frames = capture_point(cam, tracker, screen, target, f"{i + 1}/{len(session.targets)}")
+            if frames is None:
+                return None
+            if len(frames) and session.add_point(frames):
+                break
+        else:
+            wait_key(screen, ["Visage non detecte ou regard instable.", "Verifiez l'eclairage. Echap."], {27})
+            return None
+    model, report = session.fit()
+    DATA.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    session.save_raw(DATA / f"calibration-{stamp}.npz")
+    model.save(DATA / "model.joblib")
+    print(report, f"| degree={model.degree} alpha={model.alpha} cv={model.cv_error_px:.0f}px")
+    advice = ["Precision faible: 'r' pour recalibrer"] if report.median_pct > WARN_PCT else []
+    key = wait_key(screen, [str(report), *advice, "Espace: demarrer   r: recalibrer"], {32, ord("r")})
+    return None if key is None else (model if key == 32 else calibrate(cam, tracker, screen))
+
+
+def live(cam, tracker, screen):
+    last_t, fps = time.monotonic(), 0.0
+    while True:
+        est = tracker.estimate(cam.read())
+        now = time.monotonic()
+        fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
+        last_t = now
+        canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
+        if est:
+            color = (0, 0, 255) if est.blinking else (0, 255, 0)
+            cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
+        text(canvas, [f"FPS {fps:.0f}   r: recalibrer   Echap: quitter"], y0=40)
+        cv2.imshow(WIN, canvas)
+        k = cv2.waitKey(1) & 0xFF
+        if k == 27:
+            return False
+        if k == ord("r"):
+            return True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--load", nargs="?", const=str(DATA / "model.joblib"),
+                        help="skip calibration and load a saved model")
+    args = parser.parse_args()
+
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # window pixels == screen pixels
+    mon = get_monitors()[0]
+    screen = (mon.width, mon.height)
+
+    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    tracker = GazeTracker(screen, GazeModel.load(args.load) if args.load else None)
+    try:
+        with Webcam() as cam:
+            need_calibration = args.load is None
+            while True:
+                if need_calibration:
+                    intro = ["Calibration", "Tete droite, ~50 cm de l'ecran, bougez seulement les yeux.",
+                             "Regardez chaque point jusqu'a ce qu'il disparaisse.", "Espace: commencer"]
+                    if wait_key(screen, intro, {32}) is None:
+                        break
+                    tracker.model = calibrate(cam, tracker, screen)
+                    if tracker.model is None:
+                        break
+                if not live(cam, tracker, screen):
+                    break
+                need_calibration = True  # 'r' pressed
+    finally:
+        tracker.close()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()

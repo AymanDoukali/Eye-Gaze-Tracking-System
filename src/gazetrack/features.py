@@ -1,7 +1,7 @@
 """Pure functions turning FaceMesh landmarks + head pose into a gaze feature vector."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -10,12 +10,15 @@ from gazetrack.config import EAR_BLINK_THRESHOLD, EYE_CORNERS, EYE_EAR, IRIS_CEN
 FEATURE_NAMES = (
     "iris_u_right", "iris_v_right", "iris_u_left", "iris_v_left", "head_fwd_x", "head_fwd_y",
 )
+# Logged with every calibration frame for offline analysis, never fed to the model.
+EXTRA_NAMES = ("head_roll", "head_tx", "head_ty", "head_tz", "eye_w_right_px", "eye_w_left_px", "ear")
 
 
 @dataclass
 class Features:
     vector: np.ndarray  # (6,) input of the gaze model
     ear: float          # mean eye aspect ratio, used for blink rejection only
+    extra: np.ndarray = field(default_factory=lambda: np.zeros(len(EXTRA_NAMES)))  # see EXTRA_NAMES
 
     @property
     def blinking(self) -> bool:
@@ -55,4 +58,7 @@ def extract_features(points: np.ndarray, pose: np.ndarray) -> Features:
         a, b = EYE_CORNERS[side]
         uv.extend(iris_position(xy[a], xy[b], xy[IRIS_CENTER[side]]))
         ears.append(eye_aspect_ratio(xy[list(EYE_EAR[side])]))
-    return Features(np.concatenate([uv, head_pose_features(pose)]), float(np.mean(ears)))
+    ear = float(np.mean(ears))
+    widths = [np.linalg.norm(xy[b] - xy[a]) for a, b in (EYE_CORNERS["right"], EYE_CORNERS["left"])]
+    extra = np.array([pose[1, 0], *pose[:3, 3], *widths, ear])  # pose[1, 0]: old roll proxy
+    return Features(np.concatenate([uv, head_pose_features(pose)]), ear, extra)

@@ -43,12 +43,17 @@ def wait_key(screen, lines, keys):
 
 
 def capture_point(cam, tracker, screen, target, progress):
-    """Show one target, record FRAMES valid feature vectors. Returns array, or None on Esc."""
+    """Show one target. Returns (valid frames for the model, every frame seen, no-face count),
+    or None on Esc. Stops after FRAMES valid frames or POINT_TIMEOUT_S."""
     w, h = screen
-    frames, start = [], time.monotonic()
+    frames, raw, no_face, start = [], [], 0, time.monotonic()
     while True:
         feats = tracker.observe(cam.read())  # keep the landmarker running during the settle time
         elapsed = time.monotonic() - start
+        if feats is None:
+            no_face += 1
+        else:
+            raw.append([elapsed, *feats.vector, *feats.extra])
         canvas = np.zeros((h, w, 3), np.uint8)
         radius = int(30 - 22 * min(elapsed / SETTLE_S, 1))  # shrinking dot = "look here"
         cv2.circle(canvas, (int(target[0]), int(target[1])), radius, (0, 255, 255), -1)
@@ -59,10 +64,10 @@ def capture_point(cam, tracker, screen, target, progress):
         if elapsed > SETTLE_S and feats is not None and not feats.blinking:
             frames.append(feats.vector)
         if len(frames) >= FRAMES or elapsed > POINT_TIMEOUT_S:
-            return np.array(frames)
+            return np.array(frames), np.array(raw), no_face
 
 
-def log_to_mlflow(session, model, report, raw_path):
+def log_to_mlflow(session, model, report, raw_path, posture):
     """Record the calibration in MLflow (dev dependency: skipped if missing, never breaks the demo)."""
     try:
         import mlflow
@@ -74,7 +79,7 @@ def log_to_mlflow(session, model, report, raw_path):
             mlflow.log_params({"screen": f"{session.screen_size[0]}x{session.screen_size[1]}",
                                "n_train": len(session.X_train), "n_val": len(session.X_val),
                                "n_features": len(session.X_train[0]),
-                               "alpha": model.alpha})
+                               "alpha": model.alpha, "posture": posture})
             mlflow.log_metrics({"val_median_px": report.median_px, "val_p90_px": report.p90_px,
                                 "val_median_pct": report.median_pct, "val_p90_pct": report.p90_pct,
                                 "cv_error_px": model.cv_error_px})
@@ -83,15 +88,16 @@ def log_to_mlflow(session, model, report, raw_path):
         print(f"MLflow logging skipped: {exc}")
 
 
-def calibrate(cam, tracker, screen):
+def calibrate(cam, tracker, screen, posture="still"):
     """Returns the fitted model, or None if the user aborted."""
     session = CalibrationSession(screen)
     for i, target in enumerate(session.targets):
         for _ in range(MAX_RETRIES):
-            frames = capture_point(cam, tracker, screen, target, f"{i + 1}/{len(session.targets)}")
-            if frames is None:
+            captured = capture_point(cam, tracker, screen, target, f"{i + 1}/{len(session.targets)}")
+            if captured is None:
                 return None
-            if len(frames) and session.add_point(frames):
+            frames, raw, no_face = captured
+            if len(frames) and session.add_point(frames, raw, no_face):
                 break
         else:
             wait_key(screen, ["Visage non detecte ou regard instable.", "Verifiez l'eclairage. Echap."], {27})
@@ -100,13 +106,13 @@ def calibrate(cam, tracker, screen):
     DATA.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     raw_path = DATA / f"calibration-{stamp}.npz"
-    session.save_raw(raw_path)
+    session.save_raw(raw_path, posture=posture, settle_s=SETTLE_S, frames_per_point=FRAMES)
     model.save(DATA / "model.joblib")
-    log_to_mlflow(session, model, report, raw_path)
+    log_to_mlflow(session, model, report, raw_path, posture)
     print(report, f"| alpha={model.alpha} cv={model.cv_error_px:.0f}px")
     advice = ["Precision faible: 'r' pour recalibrer"] if report.median_pct > WARN_PCT else []
     key = wait_key(screen, [str(report), *advice, "Espace: demarrer   r: recalibrer"], {32, ord("r")})
-    return None if key is None else (model if key == 32 else calibrate(cam, tracker, screen))
+    return None if key is None else (model if key == 32 else calibrate(cam, tracker, screen, posture))
 
 
 def live(cam, tracker, screen):
@@ -133,7 +139,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--load", nargs="?", const=str(DATA / "model.joblib"),
                         help="skip calibration and load a saved model")
+    parser.add_argument("--free-head", action="store_true",
+                        help="calibrate while moving the head naturally (recorded as posture=free)")
     args = parser.parse_args()
+    posture = "free" if args.free_head else "still"
 
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # window pixels == screen pixels
     mon = get_monitors()[0]
@@ -147,11 +156,13 @@ def main():
             need_calibration = args.load is None
             while True:
                 if need_calibration:
-                    intro = ["Calibration", "Tete droite, ~50 cm de l'ecran, bougez seulement les yeux.",
-                             "Regardez chaque point jusqu'a ce qu'il disparaisse.", "Espace: commencer"]
+                    pose = ("Bougez la tete naturellement, comme en lisant." if args.free_head
+                            else "Tete droite, ~50 cm de l'ecran, bougez seulement les yeux.")
+                    intro = ["Calibration", pose, "Regardez chaque point jusqu'a ce qu'il disparaisse.",
+                             "Espace: commencer"]
                     if wait_key(screen, intro, {32}) is None:
                         break
-                    tracker.model = calibrate(cam, tracker, screen)
+                    tracker.model = calibrate(cam, tracker, screen, posture)
                     if tracker.model is None:
                         break
                 if not live(cam, tracker, screen):

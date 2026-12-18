@@ -87,7 +87,11 @@ def test_report_on_a_continuous_session(tmp_path):
     md, m = build_report([str(path)])
     assert abs(m["lag_ms"] - TRUE_LAG * 1000) <= 50
     assert m["val_median_px"] < 60 and m["block_time_median_px"] < 100 and m["coverage_cells_6x4"] >= 20
-    assert "## 6. Couverture" in md
+    assert "## 6. Couverture" in md and "## 8. Postures" in md
+    assert 0 <= m["head_from_iris_r2"] <= 1 and m["posture_unseen_x_median_px"] > 0
+    synthetic_session(seed=1).save_raw(tmp_path / "calibration-20260101-000001.npz", posture="free", cam_fps=30.0)
+    md, m = build_report([str(path), str(tmp_path / "calibration-20260101-000001.npz")])
+    assert "Regroupée" in md and m["pooled_median_px"] > 0
 
 
 def test_config_is_read_from_yaml():

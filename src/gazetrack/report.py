@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d
+from sklearn.linear_model import LinearRegression
 from sklearn.model_selection import cross_val_predict
 
 from gazetrack.calibration import (
@@ -117,7 +118,7 @@ def build_report(paths) -> tuple[str, dict]:
     sessions = [load_session(p) for p in sorted(paths, key=lambda p: Path(p).name)]
     cur, previous = sessions[-1], sessions[:-1]
     if cur["mode"] == "continuous":
-        return _continuous_report(cur)
+        return _continuous_report(cur, [p for p in previous if p["mode"] == "continuous"])
     previous = [p for p in previous if p["mode"] == "points"]
     X, Y, S = cur["X"], cur["Y"], cur["S"]
     diag = float(np.hypot(*S))
@@ -321,7 +322,62 @@ def _transfer_section(cur, previous, m):
 
 
 # ---------------------------------------------------------------- continuous (pursuit) sessions
-def _continuous_report(cur) -> tuple[str, dict]:
+def _cont_data(s):
+    """Usable frames of a continuous session: times, the 13 per-frame columns (features, extras), labels at the chosen lag."""
+    U = s["R"][usable_frames(s["R"])]
+    lag = fit_continuous(s["path"], s["R"], s["S"])[1]
+    return U[:, 0], U[:, 3:16], s["path"].target_at(U[:, 0] - lag)
+
+
+def _posture_section(Xfull, Y, S, alpha, e_time, m, tfolds, prev) -> list[str]:
+    """Is the model reading the head instead of the eyes? Head and eyes both follow the dot, so
+    the data cannot tell their contributions apart, and a new head/eye combination is extrapolation."""
+    X = Xfull[:, :6]
+    err = lambda pred, y: np.linalg.norm(pred - y, axis=1)
+    fit = lambda a, b: build_pipeline(alpha).fit(a, b / S)
+    corr = lambda a, b: float(np.corrcoef(a, b)[0, 1])
+    m["corr_head_x"], m["corr_head_y"] = corr(X[:, 4], Y[:, 0]), corr(X[:, 5], Y[:, 1])
+    m["head_from_iris_r2"] = float(LinearRegression().fit(X[:, :4], X[:, 4:6]).score(X[:, :4], X[:, 4:6]))
+    model = fit(X, Y)
+    effect = model[-1].coef_ * S[:, None] / model[0].scale_[None, :] * X.std(axis=0)  # px per 1 sd of feature
+    names = ["iris u œil droit", "iris v œil droit", "iris u œil gauche", "iris v œil gauche", "tête avant x", "tête avant y"]
+    md = ["## 8. Postures : la tête ou les yeux ?", "",
+          ("Pour un même point de l'écran il existe plusieurs postures (tête tournée et yeux droits, ou l'inverse). "
+          "Si, pendant la calibration, la tête suit toujours le point, le modèle apprend « la tête dit où est le point » "
+          "et ne sait pas ce que valent les yeux seuls."), "",
+          _table(["Feature", "Corrélation avec x cible", "Corrélation avec y cible", "Effet sur x (px par écart-type)",
+                  "Effet sur y (px par écart-type)"],
+                 [[n, f"{corr(X[:, i], Y[:, 0]):+.2f}", f"{corr(X[:, i], Y[:, 1]):+.2f}",
+                   f"{effect[0, i]:+.0f}", f"{effect[1, i]:+.0f}"] for i, n in enumerate(names)]), "",
+          (f"Part de la tête expliquée par l'iris (R²) : **{m['head_from_iris_r2']:.2f}**. Proche de 1 : tête et yeux "
+          "bougent ensemble, leurs rôles sont indiscernables ; proche de 0 : postures variées, rôles identifiables."), ""]
+    rows, unseen = [], {"x": [], "y": []}
+    for j, nm in ((4, "tête avant x"), (5, "tête avant y")):
+        lo = X[:, j] < np.median(X[:, j])
+        for tr, te, lab in ((lo, ~lo, "moitié basse → haute"), (~lo, lo, "moitié haute → basse")):
+            e = err(fit(X[tr], Y[tr]).predict(X[te]) * S, Y[te])
+            rows.append([f"Entraînement sur {nm}, {lab}", _px(np.median(e)), _px(e.mean())])
+            unseen["x" if j == 4 else "y"].append(float(np.median(e)))
+    m["posture_unseen_x_median_px"], m["posture_unseen_y_median_px"] = (float(np.mean(v)) for v in unseen.values())
+    md += [("**Posture inédite** : entraînement sur une moitié de la plage de la tête, test sur l'autre "
+           f"(à comparer à {_px(np.median(e_time))} px en blocs temporels, où le test reste dans la plage vue)."), "",
+           _table(["Découpage", "Médiane px", "Moyenne px"], rows), ""]
+    if prev:
+        rows = []
+        for ps in prev:
+            _, Xp, Yp = _cont_data(ps)
+            te_only = err(fit(Xp[:, :6], Yp).predict(X) * S, Y)
+            pooled = np.concatenate([err(fit(np.vstack([Xp[:, :6], X[tr]]), np.vstack([Yp, Y[tr]])).predict(X[te]) * S, Y[te])
+                                     for tr, te in tfolds])
+            rows.append([ps["name"], _px(np.median(te_only)), _px(np.median(pooled))])
+            m["transfer_cont_median_px"], m["pooled_median_px"] = float(np.median(te_only)), float(np.median(pooled))
+        md += [("**Sessions continues précédentes** (même écran) : entraînement sur la session précédente seule, "
+               "et sur la précédente plus les blocs d'apprentissage de celle-ci (test sur les blocs retenus)."), "",
+               _table(["Session précédente", "Seule : médiane px", "Regroupée : médiane px"], rows), ""]
+    return md
+
+
+def _continuous_report(cur, previous=()) -> tuple[str, dict]:
     S, R, path = cur["S"], cur["R"], cur["path"]
     diag = float(np.hypot(*S))
     m: dict = {}
@@ -418,6 +474,7 @@ def _continuous_report(cur) -> tuple[str, dict]:
     rows = [[nm, f"{Xfull[:, c].std():.3f}", f"{np.percentile(Xfull[:, c], 95) - np.percentile(Xfull[:, c], 5):.3f}"]
             for nm, c in zip(names, [4, 5, 6, 7, 8, 9])]
     md += ["## 7. Mouvement de la tête", "", _table(["", "Écart-type", "Étendue 5–95 %"], rows), ""]
+    md += _posture_section(Xfull, Y, S, alpha, e_time, m, tfolds, previous)
     md += ["## Réserves", "",
            "- Une session, une personne.",
            ("- Les blocs temporels testent d'autres moments aux mêmes positions : optimiste pour l'extrapolation ; "

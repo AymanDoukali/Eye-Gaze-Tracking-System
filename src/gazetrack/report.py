@@ -8,8 +8,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import uniform_filter1d
+from sklearn.model_selection import cross_val_predict
 
-from gazetrack.calibration import kept_mask
+from gazetrack.calibration import (
+    LEAD_IN_S,
+    PursuitPath,
+    fit_continuous,
+    glitch_mask,
+    kept_mask,
+    space_block_folds,
+    time_block_folds,
+    usable_frames,
+)
 from gazetrack.config import EAR_BLINK_THRESHOLD
 from gazetrack.features import FEATURE_NAMES
 from gazetrack.model import ALPHAS, GazeModel, build_pipeline
@@ -32,7 +43,16 @@ EDGE = 0.12  # a target closer than this fraction of the screen to an edge is an
 # ---------------------------------------------------------------- loading
 def load_session(path) -> dict:
     d = np.load(path, allow_pickle=False)
-    s = {
+    if "cont_rec" in d:  # continuous (pursuit) session
+        S = np.array(d["screen_size"], float)
+        return {"mode": "continuous", "name": Path(path).stem.removeprefix("calibration-"), "S": S,
+                "posture": str(d["posture"]) if "posture" in d else "non renseignée",
+                "cam_fps": float(d["cam_fps"]) if "cam_fps" in d else float("nan"),
+                "R": d["cont_rec"], "path": PursuitPath.from_params(S, d["path_params"]),
+                "val_X": d["val_X"], "val_Y": d["val_targets"], "no_face": int(d["no_face"]),
+                "duration": float(d["duration_s"])}
+    s = {"mode": "points",
+         
         "name": Path(path).stem.removeprefix("calibration-"),
         "S": np.array(d["screen_size"], float),
         "X": np.vstack([d["X_train"], d["X_val"]])[:, :6],  # old sessions had 10 columns
@@ -40,7 +60,7 @@ def load_session(path) -> dict:
         "posture": str(d["posture"]) if "posture" in d else "non renseignée",
         "settle": float(d["settle_s"]) if "settle_s" in d else 0.7,
         "cam_fps": float(d["cam_fps"]) if "cam_fps" in d else float("nan"),
-        "raw": None,
+        "raw": None
     }
     if "raw" in d:
         cols = list(d["raw_cols"])
@@ -99,6 +119,9 @@ def build_report(paths) -> tuple[str, dict]:
     """Return (markdown, metrics) for the last session of `paths`."""
     sessions = [load_session(p) for p in sorted(paths, key=lambda p: Path(p).name)]
     cur, previous = sessions[-1], sessions[:-1]
+    if cur["mode"] == "continuous":
+        return _continuous_report(cur)
+    previous = [p for p in previous if p["mode"] == "points"]
     X, Y, S = cur["X"], cur["Y"], cur["S"]
     diag = float(np.hypot(*S))
     m: dict = {}
@@ -277,7 +300,7 @@ def _noise_sections(cur, alpha, m):
 
 def _transfer_section(cur, previous, m):
     X, Y, S = cur["X"], cur["Y"], cur["S"]
-    prev = [p for p in previous if np.allclose(p["S"], S)]
+    prev = [p for p in previous if p["mode"] == "points" and np.allclose(p["S"], S)]
     md = ["## 8. Transfert entre sessions (alpha 1)", ""]
     if not prev:
         return md + ["_Pas de session précédente sur le même écran._", ""]
@@ -298,3 +321,110 @@ def _transfer_section(cur, previous, m):
         float(np.median(e_all)), float(np.median(e_ad)), float(np.median(e_self)))
     return md + [_table(["Entraînement → test", "Médiane px", "Moyenne px"], rows), "",
                  "Écart entre la 1ʳᵉ et la dernière ligne : ce que coûte un changement de posture sans recalibrer.", ""]
+
+
+# ---------------------------------------------------------------- continuous (pursuit) sessions
+def _continuous_report(cur) -> tuple[str, dict]:
+    S, R, path = cur["S"], cur["R"], cur["path"]
+    diag = float(np.hypot(*S))
+    m: dict = {}
+    ok = usable_frames(R)
+    U = R[ok]
+    t, Xfull = U[:, 0], U[:, 3:16]  # Xfull columns = SETS columns (features, then extras)
+    model, lag, curve = fit_continuous(path, R, S)
+    Y = path.target_at(t - lag)
+    alpha = model.alpha
+    cv = lambda cols, folds: cross_val_predict(
+        build_pipeline(alpha), Xfull[:, cols], Y / S, cv=folds) * S
+    tfolds, sfolds = time_block_folds(t), space_block_folds(Y, S)
+    P = cv(list(range(6)), tfolds)
+    e_time = _norm(P, Y)
+    e_space = _norm(cv(list(range(6)), sfolds), Y)
+    e_val = _norm(model.predict(cur["val_X"]), cur["val_Y"])
+    m.update(lag_ms=lag * 1000, alpha=alpha)
+    m["val_median_px"], m["val_mean_px"], m["val_p90_px"] = _stats(e_val)
+    m["block_time_median_px"], m["block_time_mean_px"], m["block_time_p90_px"] = _stats(e_time)
+    m["block_space_median_px"], m["block_space_mean_px"], m["block_space_p90_px"] = _stats(e_space)
+
+    md = [f"# Rapport de calibration continue {cur['name']}", "", "## 1. Session", ""]
+    after = R[R[:, 0] >= LEAD_IN_S]
+    blink = after[:, 15] < 0.18
+    glitch = ~glitch_mask(R[:, 3:9])[R[:, 0] >= LEAD_IN_S] & ~blink
+    dts = np.diff(R[:, 0])
+    m["fps"] = float(1 / np.median(dts[dts < 1]))
+    m.update(used_frames=int(ok.sum()), blink_pct=100 * blink.mean(), glitch_pct=100 * glitch.mean())
+    speed = np.linalg.norm(np.diff(path.target_at(np.arange(LEAD_IN_S, cur["duration"], 1 / 30)), axis=0), axis=1) * 30
+    cam = "non mesurée" if np.isnan(cur["cam_fps"]) else f"{cur['cam_fps']:.0f} images/s"
+    md += [_table(["", ""], [
+        ["Écran", f"{S[0]:.0f}×{S[1]:.0f} px (diagonale {diag:.0f} px)"], ["Posture", cur["posture"]],
+        ["Mode", f"continu : {cur['duration']:.0f} s, vitesse moyenne du point {speed.mean():.0f} px/s (max {speed.max():.0f})"],
+        ["Cadence de la caméra avant / pendant la calibration", f"{cam} / {m['fps']:.0f} images/s"],
+        ["Frames enregistrées / sans visage", f"{len(R)} / {cur['no_face']}"],
+        ["Clignements / frames parasites rejetées", f"{m['blink_pct']:.1f} % / {m['glitch_pct']:.1f} %"],
+        ["Frames utilisées pour l'apprentissage", int(ok.sum())]]), ""]
+
+    md += ["## 2. Erreur du modèle", "", _table(["Évaluation", "Médiane px", "Moyenne px", "p90 px", "Médiane / diagonale"], [
+        [f"Points fixes de validation ({len(e_val)} points, jamais vus, régime de fixation)", *map(_px, _stats(e_val)),
+         f"{np.median(e_val) / diag * 100:.1f} %"],
+        [f"Blocs temporels ({len(tfolds)} blocs, tampon 1 s) : mêmes positions, autres moments", *map(_px, _stats(e_time)),
+         f"{np.median(e_time) / diag * 100:.1f} %"],
+        ["Blocs spatiaux 3×3 (tampon 100 px) : régions retenues", *map(_px, _stats(e_space)),
+         f"{np.median(e_space) / diag * 100:.1f} %"]]), "",
+           f"alpha {alpha}, retard de poursuite estimé **{lag * 1000:.0f} ms**.", ""]
+    rows = [[f"{t[te].min():.0f}–{t[te].max():.0f} s", _px(np.median(e_time[te])), _px(e_time[te].mean())] for _, te in tfolds]
+    md += ["**Erreur selon le moment** (une dérive de posture ou la fatigue y apparaissent)", "",
+           _table(["Bloc", "Médiane px", "Moyenne px"], rows), ""]
+    cell = np.minimum((Y[:, 1] / S[1] * 3).astype(int), 2) * 3 + np.minimum((Y[:, 0] / S[0] * 3).astype(int), 2)
+    grid = [[_px(np.median(e_space[cell == r * 3 + c])) if (cell == r * 3 + c).any() else "-" for c in range(3)] for r in range(3)]
+    md += ["**Erreur selon la région de l'écran** (blocs spatiaux, médiane px ; haut-gauche à bas-droite)", "",
+           _table(["", "gauche", "centre", "droite"], [[n, *g] for n, g in zip(["haut", "milieu", "bas"], grid)]), ""]
+
+    md += ["## 3. Retard de poursuite", "",
+           _table(["Retard (ms)", "Erreur moyenne par blocs (px)", ""],
+                  [[f"{k * 1000:.0f}", _px(v), "← retenu" if k == lag else ""] for k, v in curve.items()]), "",
+           ("L'œil suit le point avec un retard : l'étiquette d'une frame est la position du point il y a `retard` secondes. "
+            "Un minimum net valide la mesure ; une courbe plate signale que le retard est mal défini."), ""]
+
+    md += ["## 4. Jeux de features (blocs temporels, au retard retenu)", ""]
+    rows = []
+    for name, cols in SETS.items():
+        e = _norm(cv(cols, tfolds), Y)
+        rows.append([name, _px(np.median(e)), _px(e.mean())])
+        m[f"set_{len(rows)}_median_px"] = float(np.median(e))
+    md += [_table(["Features", "Médiane", "Moyenne"], rows), ""]
+
+    fps = m["fps"]
+    rows = []
+    for k in (1, 3, 5, 8, 15):
+        Pk = uniform_filter1d(P, size=k, axis=0, mode="nearest")
+        e = _norm(Pk, Y)
+        rows.append([k, f"{(k - 1) / 2 / fps * 1000:.0f} ms", _px(np.median(e)), _px(e.mean())])
+        m[f"smooth_k{k}_mean_px"] = float(e.mean())
+    P5 = uniform_filter1d(P, size=5, axis=0, mode="nearest")
+    m["jitter_fast_px"] = float(np.sqrt(((P - P5) ** 2).sum(axis=1).mean()))
+    m["error_slow_px"] = float(np.sqrt(((P5 - Y) ** 2).sum(axis=1).mean()))
+    md += ["## 5. Gigue contre erreur lente, et lissage", "",
+           _table(["", "px (rms)"], [["Gigue rapide : prédiction moins sa moyenne sur 5 frames", _px(m["jitter_fast_px"])],
+                                      ["Erreur lente : moyenne sur 5 frames moins la cible", _px(m["error_slow_px"])]]), "",
+           "Moyenne glissante centrée de la prédiction (borne optimiste : une vraie moyenne en direct ajoute le retard indiqué) :", "",
+           _table(["k frames", "Retard moyen", "Médiane px", "Moyenne px"], rows), ""]
+
+    inside = (Y[:, 0] >= 0) & (Y[:, 1] >= 0)
+    cx6 = np.minimum((Y[:, 0] / S[0] * 6).astype(int), 5) * 4 + np.minimum((Y[:, 1] / S[1] * 4).astype(int), 3)
+    visited = int(sum((cx6[inside] == c).sum() >= 5 for c in range(24)))
+    share = [[f"{100 * (cell == r * 3 + c).mean():.0f} %" for c in range(3)] for r in range(3)]
+    m["coverage_cells_6x4"] = visited
+    md += ["## 6. Couverture de l'écran", "",
+           f"{visited} cellules sur 24 (grille 6×4) visitées par au moins 5 frames utilisées.", "",
+           _table(["Part des frames", "gauche", "centre", "droite"], [[n, *g] for n, g in zip(["haut", "milieu", "bas"], share)]), ""]
+
+    names = ["head_fwd_x", "head_fwd_y", "head_roll", "head_tx", "head_ty", "head_tz"]
+    rows = [[nm, f"{Xfull[:, c].std():.3f}", f"{np.percentile(Xfull[:, c], 95) - np.percentile(Xfull[:, c], 5):.3f}"]
+            for nm, c in zip(names, [4, 5, 6, 7, 8, 9])]
+    md += ["## 7. Mouvement de la tête", "", _table(["", "Écart-type", "Étendue 5–95 %"], rows), ""]
+    md += ["## Réserves", "",
+           "- Une session, une personne.",
+           ("- Les blocs temporels testent d'autres moments aux mêmes positions : optimiste pour l'extrapolation ; "
+            "les blocs spatiaux sont le cas dur ; les points fixes sont le régime d'usage (fixation)."),
+           f"- alpha ({alpha}) et le retard sont choisis par validation en blocs temporels, donc légèrement optimistes pour ce critère."]
+    return "\n".join(md), m

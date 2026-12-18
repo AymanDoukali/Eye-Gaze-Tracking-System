@@ -77,3 +77,14 @@ def test_pursuit_calibration_recovers_the_eye_delay_and_validates_on_fixations()
     assert info["lag_curve"][info["lag_s"]] < info["lag_curve"][0.0] / 2  # ignoring the lag is much worse
     assert report.median_px < 40 and model.cv_error_px < 60
     assert info["n_frames"] < len(s.records)  # blinks, glitches and the lead-in were dropped
+
+
+def test_report_on_a_continuous_session(tmp_path):
+    from gazetrack.report import build_report
+
+    path = tmp_path / "calibration-20260101-000000.npz"
+    synthetic_session().save_raw(path, posture="free", cam_fps=30.0)
+    md, m = build_report([str(path)])
+    assert abs(m["lag_ms"] - TRUE_LAG * 1000) <= 50
+    assert m["val_median_px"] < 60 and m["block_time_median_px"] < 100 and m["coverage_cells_6x4"] >= 20
+    assert "## 6. Couverture" in md

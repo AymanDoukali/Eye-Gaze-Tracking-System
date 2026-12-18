@@ -20,12 +20,15 @@ uv run python scripts/download_model.py   # fetches models/face_landmarker.task 
 ## Demo
 
 ```
-uv run python demo/app.py                 # calibrate (25 points, ~1 min), then live tracking
+uv run python demo/app.py                 # continuous calibration (follow a moving dot, 60 s), then live tracking
+uv run python demo/app.py --free-head     # same, tagging the session as natural head movement
+uv run python demo/app.py --mode points   # original protocol: 25 fixed points, ~1 min
 uv run python demo/app.py --load          # reuse data/model.joblib, skip calibration
+uv run python scripts/report.py           # numeric report on the last recorded calibration
 ```
 
-Sit ~50 cm from the screen, head upright, in front of a light source (not behind you). Move only
-your eyes during calibration. Keys: `Space` continue, `r` recalibrate, `Esc` quit.
+Sit ~50 cm from the screen, head upright, in front of a light source (not behind you). In `--mode points`, move only
+your eyes; in continuous mode just follow the dot, then look at the 5 fixation points. Keys: `Space` continue, `r` recalibrate, `Esc` quit.
 Each calibration saves its raw samples to `data/calibration-*.npz` for offline tuning.
 
 ## Library

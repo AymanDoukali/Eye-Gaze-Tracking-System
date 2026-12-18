@@ -33,6 +33,8 @@ def main():
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
     for path in sorted(glob.glob(str(ROOT / "data" / "calibration-*.npz"))):
         d = np.load(path)
+        if "X_train" not in d:  # continuous session: analysed by scripts/report.py
+            continue
         X = np.vstack([d["X_train"], d["X_val"]])[:, :N_FEATURES]
         Y = np.vstack([d["train_targets"], d["val_targets"]])
         screen = np.array(d["screen_size"], float)

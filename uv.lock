@@ -577,6 +577,7 @@ dependencies = [
     { name = "mediapipe" },
     { name = "numpy" },
     { name = "opencv-python" },
+    { name = "pyyaml" },
     { name = "scikit-learn" },
     { name = "screeninfo" },
 ]
@@ -594,6 +595,7 @@ requires-dist = [
     { name = "mediapipe", specifier = ">=0.10.30" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python", specifier = ">=4.9" },
+    { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "screeninfo", specifier = ">=0.8" },
 ]

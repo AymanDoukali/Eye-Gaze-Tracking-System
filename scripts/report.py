@@ -10,16 +10,16 @@ import math
 import sys
 from pathlib import Path
 
-from gazetrack.config import MLFLOW_EXPERIMENT, MLFLOW_URI, ROOT
+from gazetrack.config import DATA_DIR, MLFLOW_EXPERIMENT, MLFLOW_URI
 from gazetrack.report import build_report
 
 sys.stdout.reconfigure(encoding="utf-8")  # the report has arrows and accents; Windows consoles are cp1252
-paths = sys.argv[1:] or sorted(glob.glob(str(ROOT / "data" / "calibration-*.npz")))
+paths = sys.argv[1:] or sorted(glob.glob(str(DATA_DIR / "calibration-*.npz")))
 if not paths:
     sys.exit("No calibration found in data/: run the demo first.")
 markdown, metrics = build_report(paths)
 name = Path(max(paths)).stem.removeprefix("calibration-")
-out = ROOT / "data" / f"report-{name}.md"
+out = DATA_DIR / f"report-{name}.md"
 out.write_text(markdown, encoding="utf-8")
 print(markdown)
 print(f"\nSaved {out}")

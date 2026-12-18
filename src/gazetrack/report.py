@@ -12,7 +12,6 @@ from scipy.ndimage import uniform_filter1d
 from sklearn.model_selection import cross_val_predict
 
 from gazetrack.calibration import (
-    LEAD_IN_S,
     PursuitPath,
     fit_continuous,
     glitch_mask,
@@ -21,9 +20,9 @@ from gazetrack.calibration import (
     time_block_folds,
     usable_frames,
 )
-from gazetrack.config import EAR_BLINK_THRESHOLD
-from gazetrack.features import FEATURE_NAMES
-from gazetrack.model import ALPHAS, GazeModel, build_pipeline
+from gazetrack.config import ALPHAS, BLINK_FALLBACK_EAR, EDGE, LEAD_IN_S, SMOOTHING_WINDOWS
+from gazetrack.features import FEATURE_NAMES, blink_flags
+from gazetrack.model import GazeModel, build_pipeline
 
 # Columns of the per-point matrix Xfull: the 6 model features, then EXTRA_NAMES.
 SETS = {
@@ -36,8 +35,6 @@ SETS = {
     "œil gauche + tête (4)": [2, 3, 4, 5],
     "tête seule (2)": [4, 5],
 }
-SMOOTHING_WINDOWS = (1, 3, 5, 8)  # a window needs >= 3 windows' worth of frames to be measured
-EDGE = 0.12  # a target closer than this fraction of the screen to an edge is an "edge" point
 
 
 # ---------------------------------------------------------------- loading
@@ -69,7 +66,7 @@ def load_session(path) -> dict:
         frames, kept = [], []
         for i in range(len(s["Y"])):
             fr = rec[(tgt == i) & acc]
-            post = fr[(fr[:, 0] > s["settle"]) & (fr[:, ear_col] >= EAR_BLINK_THRESHOLD)]
+            post = fr[(fr[:, 0] > s["settle"]) & (fr[:, ear_col] >= BLINK_FALLBACK_EAR)]
             keep = kept_mask(post[:, 1:7]) if len(post) else np.zeros(0, bool)
             frames.append(fr)           # all frames of the accepted attempt, with t
             kept.append(post[keep][:, 1:])  # frames the model really used: 6 features + 7 extras
@@ -144,7 +141,7 @@ def build_report(paths) -> tuple[str, dict]:
         t_all = np.concatenate([f[:, 0] for f in r["frames"]])
         n_kept = [len(k) for k in r["kept"]]
         n_post = np.array(r["n_post"])
-        n_blink = sum(int((f[(f[:, 0] > cur["settle"]), r["ear_col"]] < EAR_BLINK_THRESHOLD).sum())
+        n_blink = sum(int((f[(f[:, 0] > cur["settle"]), r["ear_col"]] < BLINK_FALLBACK_EAR).sum())
                       for f in r["frames"])
         dts = np.concatenate([np.diff(f[:, 0]) for f in r["frames"] if len(f) > 1])
         m["fps"] = float(1 / np.median(dts))
@@ -277,7 +274,7 @@ def _noise_sections(cur, alpha, m):
     for i in range(n):
         fr = r["frames"][i]
         ref = np.median(kept[i][:, :6], axis=0)
-        ok = fr[:, r["ear_col"]] >= EAR_BLINK_THRESHOLD
+        ok = fr[:, r["ear_col"]] >= BLINK_FALLBACK_EAR
         d = (np.abs(fr[ok][:, 1:7] - ref) / between).mean(axis=1)
         b = np.digitize(fr[ok][:, 0], bins) - 1
         for j in range(len(devs)):
@@ -347,8 +344,7 @@ def _continuous_report(cur) -> tuple[str, dict]:
     m["block_space_median_px"], m["block_space_mean_px"], m["block_space_p90_px"] = _stats(e_space)
 
     md = [f"# Rapport de calibration continue {cur['name']}", "", "## 1. Session", ""]
-    after = R[R[:, 0] >= LEAD_IN_S]
-    blink = after[:, 15] < 0.18
+    blink = blink_flags(R[:, 0], R[:, 15])[R[:, 0] >= LEAD_IN_S]
     glitch = ~glitch_mask(R[:, 3:9])[R[:, 0] >= LEAD_IN_S] & ~blink
     dts = np.diff(R[:, 0])
     m["fps"] = float(1 / np.median(dts[dts < 1]))

@@ -14,16 +14,21 @@ from screeninfo import get_monitors
 
 from gazetrack import CalibrationSession, ContinuousCalibration, GazeModel, GazeTracker
 from gazetrack.camera import Webcam
-from gazetrack.config import MIN_CAMERA_FPS, MLFLOW_EXPERIMENT, MLFLOW_URI, ROOT
+from gazetrack.config import (
+    DATA_DIR,
+    FRAMES,
+    MAX_RETRIES,
+    MIN_CAMERA_FPS,
+    MLFLOW_EXPERIMENT,
+    MLFLOW_URI,
+    POINT_TIMEOUT_S,
+    SETTLE_S,
+    VALIDATION_SETTLE_S,
+    WARN_PCT,
+    WINDOW_NAME,
+)
 
-DATA = ROOT / "data"
-WIN = "gazetrack"
-SETTLE_S = 0.7      # time for the eye to reach the target before recording
-FRAMES = 30         # valid frames recorded per target
-POINT_TIMEOUT_S = 5.0
-MAX_RETRIES = 3
-VALIDATION_SETTLE_S = 1.2  # longer than SETTLE_S: with the head free it takes ~1 s to settle (J11)
-WARN_PCT = 8.0      # median validation error (% of diagonal) above which we advise redoing
+DATA, WIN = DATA_DIR, WINDOW_NAME
 
 
 def text(canvas, lines, y0=None, color=(255, 255, 255)):

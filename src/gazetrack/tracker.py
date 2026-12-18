@@ -11,7 +11,7 @@ from gazetrack.config import (
     FILTER_MIN_CUTOFF,
     MODEL_TASK_PATH,
 )
-from gazetrack.features import Features, extract_features
+from gazetrack.features import BlinkDetector, Features, extract_features
 from gazetrack.filters import OneEuroFilter
 from gazetrack.landmarks import FaceLandmarker
 from gazetrack.model import GazeModel
@@ -35,13 +35,18 @@ class GazeTracker:
         self.model = model
         self._landmarker = FaceLandmarker(model_path)
         self._filter = OneEuroFilter(FILTER_MIN_CUTOFF, FILTER_BETA)
+        self._blink = BlinkDetector()
         self._blink_hold = 0
         self._last: GazeEstimate | None = None
 
     def observe(self, frame: np.ndarray) -> Features | None:
         """Features of the face in `frame`, or None if no face is found."""
         face = self._landmarker.detect(frame)
-        return None if face is None else extract_features(face.points, face.pose)
+        if face is None:
+            return None
+        feats = extract_features(face.points, face.pose)
+        feats.blinking = self._blink(time.monotonic(), feats.ear)
+        return feats
 
     def estimate(self, frame: np.ndarray) -> GazeEstimate | None:
         """Smoothed gaze position, or None if there is no face or nothing valid yet."""

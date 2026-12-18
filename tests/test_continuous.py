@@ -88,3 +88,10 @@ def test_report_on_a_continuous_session(tmp_path):
     assert abs(m["lag_ms"] - TRUE_LAG * 1000) <= 50
     assert m["val_median_px"] < 60 and m["block_time_median_px"] < 100 and m["coverage_cells_6x4"] >= 20
     assert "## 6. Couverture" in md
+
+
+def test_config_is_read_from_yaml():
+    from gazetrack import config
+
+    assert config.CONFIG_PATH.name == "config.yaml" and config.GRID == (5, 4) and len(config.LAGS_S) == 10
+    assert config.EYE_CORNERS["right"] == (33, 133) and config.DATA_DIR.name == "data"

@@ -17,6 +17,12 @@ uv sync
 uv run python scripts/download_model.py   # fetches models/face_landmarker.task (3.8 MB)
 ```
 
+## Configuration
+
+Every tunable (camera, blink detection, filter, calibration protocols, demo, report) is in
+[config.yaml](config.yaml), read by `src/gazetrack/config.py`. Use another file with the
+`GAZETRACK_CONFIG` environment variable.
+
 ## Demo
 
 ```

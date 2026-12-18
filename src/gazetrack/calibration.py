@@ -6,16 +6,24 @@ from dataclasses import dataclass
 import numpy as np
 from sklearn.model_selection import cross_val_predict
 
-from gazetrack.config import EAR_BLINK_THRESHOLD
-from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES
+from gazetrack.config import (
+    BLOCKS,
+    DURATION_S,
+    GRID,
+    LAGS_S,
+    LEAD_IN_S,
+    MARGIN,
+    MIN_FRAMES,
+    PATH_AMP,
+    PATH_FX,
+    PATH_RATIO,
+    PURGE_S,
+    VALIDATION_POINTS,
+    Z_MAX,
+)
+from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES, blink_flags
 from gazetrack.model import GazeModel, build_pipeline
 
-GRID = (5, 4)  # columns x rows of training points
-MARGIN = 0.05  # fraction of the screen kept free around the targets
-# Held-out points, between the training grid nodes: used only to measure the real error.
-VALIDATION_POINTS = ((0.3875, 0.2), (0.1625, 0.5), (0.5, 0.5), (0.8375, 0.5), (0.6125, 0.8))
-MIN_FRAMES = 10  # a point with fewer clean frames is rejected and must be redone
-Z_MAX = 3.5      # MAD z-score above which a frame is dropped
 RAW_COLS = ("t", *FEATURE_NAMES, *EXTRA_NAMES)  # t = seconds since the target appeared
 
 
@@ -131,13 +139,6 @@ class CalibrationSession:
 
 
 # ===================================================================== continuous (pursuit) calibration
-DURATION_S = 90.0
-LEAD_IN_S = 1.5         # the dot waits at its start position, so the eye is on it before it moves
-PATH_AMP = 0.45         # path spans 5 %..95 % of the screen, like the grid margin
-PATH_FX, PATH_RATIO = 0.035, 1.618  # Hz of the x oscillation; y/x frequency ratio (golden: fills the screen)
-LAGS_S = tuple(float(x) for x in np.arange(0.0, 0.451, 0.05))  # candidate eye-behind-dot delays
-BLOCKS = 8              # contiguous time blocks for blocked cross-validation
-PURGE_S = 1.0           # frames this close to a held-out block are dropped from training
 CONT_COLS = ("t", "target_x", "target_y", *FEATURE_NAMES, *EXTRA_NAMES)
 _F0, _F1, _EAR = 3, 3 + len(FEATURE_NAMES), 3 + len(FEATURE_NAMES) + EXTRA_NAMES.index("ear")
 
@@ -190,7 +191,7 @@ def glitch_mask(F: np.ndarray, z_max: float = Z_MAX) -> np.ndarray:
 
 def usable_frames(R: np.ndarray) -> np.ndarray:
     """Mask of the CONT_COLS rows the model may learn from: after the lead-in, eyes open, no glitch."""
-    return (R[:, 0] >= LEAD_IN_S) & (R[:, _EAR] >= EAR_BLINK_THRESHOLD) & glitch_mask(R[:, _F0:_F1])
+    return (R[:, 0] >= LEAD_IN_S) & ~blink_flags(R[:, 0], R[:, _EAR]) & glitch_mask(R[:, _F0:_F1])
 
 
 def time_block_folds(t: np.ndarray, n_blocks: int = BLOCKS, purge_s: float = PURGE_S) -> list:

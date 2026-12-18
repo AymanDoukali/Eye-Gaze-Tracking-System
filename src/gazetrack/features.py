@@ -1,11 +1,20 @@
 """Pure functions turning FaceMesh landmarks + head pose into a gaze feature vector."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from gazetrack.config import EAR_BLINK_THRESHOLD, EYE_CORNERS, EYE_EAR, IRIS_CENTER
+from gazetrack.config import (
+    BLINK_FALLBACK_EAR,
+    BLINK_MIN_SAMPLES,
+    BLINK_RATIO,
+    BLINK_WINDOW_S,
+    EYE_CORNERS,
+    EYE_EAR,
+    IRIS_CENTER,
+)
 
 FEATURE_NAMES = (
     "iris_u_right", "iris_v_right", "iris_u_left", "iris_v_left", "head_fwd_x", "head_fwd_y",
@@ -20,9 +29,32 @@ class Features:
     ear: float          # mean eye aspect ratio, used for blink rejection only
     extra: np.ndarray = field(default_factory=lambda: np.zeros(len(EXTRA_NAMES)))  # see EXTRA_NAMES
 
-    @property
-    def blinking(self) -> bool:
-        return self.ear < EAR_BLINK_THRESHOLD
+    blinking: bool = False  # set by the tracker's BlinkDetector
+
+
+class BlinkDetector:
+    """Blink = EAR under BLINK_RATIO x the median EAR of the last BLINK_WINDOW_S seconds.
+
+    A fixed threshold takes a downward gaze (lids lower, EAR 0.30 -> 0.24) for a closed eye; a real
+    blink falls under 0.4 x the usual value. Until BLINK_MIN_SAMPLES frames are seen, a fixed
+    threshold applies. shortcut: eyes held shut longer than the window become the new baseline."""
+
+    def __init__(self):
+        self._history: deque = deque()
+
+    def __call__(self, t: float, ear: float) -> bool:
+        self._history.append((t, ear))
+        while self._history[0][0] < t - BLINK_WINDOW_S:
+            self._history.popleft()
+        if len(self._history) < BLINK_MIN_SAMPLES:
+            return ear < BLINK_FALLBACK_EAR
+        return ear < BLINK_RATIO * float(np.median([e for _, e in self._history]))
+
+
+def blink_flags(t, ear) -> np.ndarray:
+    """Replays a recorded (time, EAR) sequence through the same detector as the live tracker."""
+    detector = BlinkDetector()
+    return np.array([detector(a, b) for a, b in zip(t, ear, strict=True)], dtype=bool)
 
 
 def eye_aspect_ratio(p: np.ndarray) -> float:

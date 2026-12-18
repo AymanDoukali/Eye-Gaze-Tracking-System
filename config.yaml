@@ -1,0 +1,81 @@
+# Every tunable of gazetrack lives here. src/gazetrack/config.py reads this file at import time.
+# Another file can be used with the GAZETRACK_CONFIG environment variable.
+# Not tunables, so not here: feature layout (FEATURE_NAMES / EXTRA_NAMES), report feature sets.
+
+paths:
+  data_dir: data                      # raw calibrations, reports, saved model
+  mlflow_db: mlflow.db                # dev tool (sqlite)
+  model_task: models/face_landmarker.task
+  model_url: https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+
+mlflow:
+  experiment: gazetrack-calibration
+
+camera:
+  size: [1280, 720]
+  min_fps: 20                         # below this a warning is shown; never blocking
+
+# MediaPipe FaceMesh landmark indices (478 points with iris).
+# "right" = the subject's right eye, which appears on the left of the image.
+landmarks:
+  eye_corners:                        # (image-left corner, image-right corner)
+    right: [33, 133]
+    left: [362, 263]
+  iris_center: {right: 468, left: 473}
+  eye_ear:                            # corner, upper, upper, corner, lower, lower
+    right: [33, 160, 158, 133, 153, 144]
+    left: [362, 385, 387, 263, 373, 380]
+
+# Blink = eye aspect ratio (EAR) below `ratio` x the person's recent median EAR. The EAR drops
+# when looking down, so a fixed threshold takes a downward gaze for a closed eye.
+blink:
+  ratio: 0.6                          # a real blink falls under ~0.4 x
+  window_s: 3.0                       # seconds of history for the median
+  min_samples: 10                     # below this the fixed threshold applies
+  fallback_ear: 0.18                  # fixed threshold while history is short
+  hold_frames: 2                      # frames ignored after a blink (eyelid still moving)
+
+# One Euro filter (pixels): lower min_cutoff = smoother at rest, higher beta = less lag on motion.
+filter:
+  min_cutoff: 1.0
+  beta: 0.01
+
+model:
+  alphas: [0.01, 0.1, 1.0, 10.0, 100.0]   # Ridge strengths tried; chosen by cross-validation
+
+# Discrete protocol (--mode points)
+calibration:
+  grid: [5, 4]                        # columns x rows of training points
+  margin: 0.05                        # fraction of the screen kept free around the targets
+  validation_points:                  # held-out points between grid nodes; measure the real error
+    - [0.3875, 0.2]
+    - [0.1625, 0.5]
+    - [0.5, 0.5]
+    - [0.8375, 0.5]
+    - [0.6125, 0.8]
+  min_frames: 10                      # a point with fewer clean frames must be redone
+  z_max: 3.5                          # MAD z-score above which a frame is dropped
+
+# Continuous (pursuit) protocol (default)
+continuous:
+  duration_s: 90.0
+  lead_in_s: 1.5                      # the dot waits at its start so the eye is on it before it moves
+  path_amp: 0.45                      # path spans 5 %..95 % of the screen
+  path_fx: 0.035                      # Hz of the x oscillation (~175 px/s on a 1920 px screen)
+  path_ratio: 1.618                   # y/x frequency ratio (golden: fills the screen)
+  lags_s: {start: 0.0, stop: 0.45, step: 0.05}   # candidate eye-behind-dot delays
+  blocks: 8                           # contiguous time blocks for blocked cross-validation
+  purge_s: 1.0                        # frames this close to a held-out block are dropped from training
+
+demo:
+  window: gazetrack
+  settle_s: 0.7                       # time for the eye to reach a target before recording
+  frames: 30                          # valid frames recorded per target
+  point_timeout_s: 5.0
+  max_retries: 3
+  validation_settle_s: 1.2            # longer: with the head free it takes ~1 s to settle
+  warn_pct: 8.0                       # median validation error (% of diagonal) above which we advise redoing
+
+report:
+  smoothing_windows: [1, 3, 5, 8]     # a window needs >= 3 windows' worth of frames to be measured
+  edge: 0.12                          # a target closer than this fraction of the screen to an edge is an "edge" point

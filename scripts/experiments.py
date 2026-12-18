@@ -12,7 +12,7 @@ import mlflow
 import numpy as np
 from sklearn.model_selection import LeaveOneOut, cross_val_predict
 
-from gazetrack.config import MLFLOW_EXPERIMENT, MLFLOW_URI, ROOT
+from gazetrack.config import DATA_DIR, MLFLOW_EXPERIMENT, MLFLOW_URI
 from gazetrack.model import ALPHAS, build_pipeline
 
 N_FEATURES = 6  # iris u,v right, u,v left, head forward x,y
@@ -31,7 +31,7 @@ def loo_errors(X, Y, screen, alpha):
 def main():
     mlflow.set_tracking_uri(MLFLOW_URI)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
-    for path in sorted(glob.glob(str(ROOT / "data" / "calibration-*.npz"))):
+    for path in sorted(glob.glob(str(DATA_DIR / "calibration-*.npz"))):
         d = np.load(path)
         if "X_train" not in d:  # continuous session: analysed by scripts/report.py
             continue

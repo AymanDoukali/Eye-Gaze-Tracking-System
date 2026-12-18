@@ -1,32 +1,69 @@
-"""Constants shared across the package. MediaPipe FaceMesh landmark indices (478 pts with iris)."""
+"""Settings of the package, read from config.yaml (repo root, or the file in $GAZETRACK_CONFIG).
+
+The values are exposed as module constants so the rest of the code imports them by name."""
+import os
 from pathlib import Path
 
+import numpy as np
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
-MODEL_TASK_PATH = ROOT / "models" / "face_landmarker.task"
-MODEL_TASK_URL = (
-    "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
-    "face_landmarker/float16/1/face_landmarker.task"
-)
+CONFIG_PATH = Path(os.environ.get("GAZETRACK_CONFIG", ROOT / "config.yaml"))
+_c = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
 
-CAMERA_SIZE = (1280, 720)
-MIN_CAMERA_FPS = 20  # below this the calibration is advised against (informational, never blocking)
 
-MLFLOW_URI = f"sqlite:///{ROOT / 'mlflow.db'}"  # dev tool: scripts/experiments.py, demo, UI
-MLFLOW_EXPERIMENT = "gazetrack-calibration"
+def _tuple(x):
+    return tuple(_tuple(v) for v in x) if isinstance(x, list) else x
 
-# Eye corners as seen in the image: (image-left corner, image-right corner).
-# "right" eye = the subject's right eye, which appears on the left of the image.
-EYE_CORNERS = {"right": (33, 133), "left": (362, 263)}
-IRIS_CENTER = {"right": 468, "left": 473}
-# EAR order: p1 (corner), p2, p3 (upper lid), p4 (corner), p5, p6 (lower lid)
-EYE_EAR = {
-    "right": (33, 160, 158, 133, 153, 144),
-    "left": (362, 385, 387, 263, 373, 380),
-}
 
-EAR_BLINK_THRESHOLD = 0.18
-BLINK_HOLD_FRAMES = 2  # frames ignored after a blink (eyelid still moving)
+DATA_DIR = ROOT / _c["paths"]["data_dir"]
+MODEL_TASK_PATH = ROOT / _c["paths"]["model_task"]
+MODEL_TASK_URL = _c["paths"]["model_url"]
+MLFLOW_URI = f"sqlite:///{ROOT / _c['paths']['mlflow_db']}"
+MLFLOW_EXPERIMENT = _c["mlflow"]["experiment"]
 
-# One Euro filter (pixels): lower min_cutoff = smoother at rest, higher beta = less lag on motion.
-FILTER_MIN_CUTOFF = 1.0
-FILTER_BETA = 0.01
+CAMERA_SIZE = _tuple(_c["camera"]["size"])
+MIN_CAMERA_FPS = _c["camera"]["min_fps"]
+
+EYE_CORNERS = {k: _tuple(v) for k, v in _c["landmarks"]["eye_corners"].items()}
+IRIS_CENTER = dict(_c["landmarks"]["iris_center"])
+EYE_EAR = {k: _tuple(v) for k, v in _c["landmarks"]["eye_ear"].items()}
+
+BLINK_RATIO = _c["blink"]["ratio"]
+BLINK_WINDOW_S = _c["blink"]["window_s"]
+BLINK_MIN_SAMPLES = _c["blink"]["min_samples"]
+BLINK_FALLBACK_EAR = _c["blink"]["fallback_ear"]
+BLINK_HOLD_FRAMES = _c["blink"]["hold_frames"]
+
+FILTER_MIN_CUTOFF = _c["filter"]["min_cutoff"]
+FILTER_BETA = _c["filter"]["beta"]
+
+ALPHAS = _tuple(_c["model"]["alphas"])
+
+GRID = _tuple(_c["calibration"]["grid"])
+MARGIN = _c["calibration"]["margin"]
+VALIDATION_POINTS = _tuple(_c["calibration"]["validation_points"])
+MIN_FRAMES = _c["calibration"]["min_frames"]
+Z_MAX = _c["calibration"]["z_max"]
+
+_k = _c["continuous"]
+DURATION_S = _k["duration_s"]
+LEAD_IN_S = _k["lead_in_s"]
+PATH_AMP = _k["path_amp"]
+PATH_FX = _k["path_fx"]
+PATH_RATIO = _k["path_ratio"]
+LAGS_S = tuple(float(x) for x in np.arange(_k["lags_s"]["start"], _k["lags_s"]["stop"] + 1e-9, _k["lags_s"]["step"]))
+BLOCKS = _k["blocks"]
+PURGE_S = _k["purge_s"]
+
+_d = _c["demo"]
+WINDOW_NAME = _d["window"]
+SETTLE_S = _d["settle_s"]
+FRAMES = _d["frames"]
+POINT_TIMEOUT_S = _d["point_timeout_s"]
+MAX_RETRIES = _d["max_retries"]
+VALIDATION_SETTLE_S = _d["validation_settle_s"]
+WARN_PCT = _d["warn_pct"]
+
+SMOOTHING_WINDOWS = _tuple(_c["report"]["smoothing_windows"])
+EDGE = _c["report"]["edge"]

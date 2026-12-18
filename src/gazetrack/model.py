@@ -7,7 +7,7 @@ from sklearn.model_selection import LeaveOneGroupOut, cross_val_predict
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-ALPHAS = (0.01, 0.1, 1.0, 10.0, 100.0)
+from gazetrack.config import ALPHAS
 
 
 def build_pipeline(alpha: float):

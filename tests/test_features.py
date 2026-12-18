@@ -40,3 +40,16 @@ def test_head_turn_changes_forward_axis():
     pose = np.eye(4)
     pose[:3, :3] = [[np.cos(th), 0, np.sin(th)], [0, 1, 0], [-np.sin(th), 0, np.cos(th)]]
     assert np.allclose(head_pose_features(pose), [np.sin(th), 0])
+
+
+def test_relative_blink_threshold_follows_gaze_down():
+    from gazetrack.features import BlinkDetector, blink_flags
+
+    t = np.arange(0, 12, 1 / 15)
+    ear = np.where(t < 6, 0.30, 0.22)  # looking down: lids lower, nothing is closed
+    ear[40], ear[41] = 0.05, 0.08       # real blink at the top
+    ear[130], ear[131] = 0.04, 0.07     # real blink while looking down
+    flags = blink_flags(t, ear)
+    assert set(np.flatnonzero(flags)) == {40, 41, 130, 131}
+    d = BlinkDetector()
+    assert d(0.0, 0.10)  # no history yet: fixed fallback threshold

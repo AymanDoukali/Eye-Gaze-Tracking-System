@@ -20,7 +20,7 @@ uv run python scripts/download_model.py   # fetches models/face_landmarker.task 
 ## Demo
 
 ```
-uv run python demo/app.py                 # continuous calibration (follow a moving dot, 60 s), then live tracking
+uv run python demo/app.py                 # continuous calibration (follow a moving dot, 90 s), then live tracking
 uv run python demo/app.py --free-head     # same, tagging the session as natural head movement
 uv run python demo/app.py --mode points   # original protocol: 25 fixed points, ~1 min
 uv run python demo/app.py --load          # reuse data/model.joblib, skip calibration

@@ -131,10 +131,10 @@ class CalibrationSession:
 
 
 # ===================================================================== continuous (pursuit) calibration
-DURATION_S = 60.0
+DURATION_S = 90.0
 LEAD_IN_S = 1.5         # the dot waits at its start position, so the eye is on it before it moves
 PATH_AMP = 0.45         # path spans 5 %..95 % of the screen, like the grid margin
-PATH_FX, PATH_RATIO = 0.07, 1.618  # Hz of the x oscillation; y/x frequency ratio (golden: fills the screen)
+PATH_FX, PATH_RATIO = 0.035, 1.618  # Hz of the x oscillation; y/x frequency ratio (golden: fills the screen)
 LAGS_S = tuple(float(x) for x in np.arange(0.0, 0.451, 0.05))  # candidate eye-behind-dot delays
 BLOCKS = 8              # contiguous time blocks for blocked cross-validation
 PURGE_S = 1.0           # frames this close to a held-out block are dropped from training

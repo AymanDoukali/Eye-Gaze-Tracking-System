@@ -227,11 +227,12 @@ def space_block_folds(xy: np.ndarray, screen_size, grid=(3, 3), purge_px: float 
     return folds
 
 
-def fit_continuous(path: PursuitPath, R: np.ndarray, screen_size, lags=LAGS_S):
+def fit_continuous(path: PursuitPath, R: np.ndarray, screen_size, lags=LAGS_S, kind="ridge", history=None):
     """Fit on (n, CONT_COLS) records of one pursuit run.
 
     The eye trails the dot, so the label of a frame is where the dot was `lag` seconds earlier.
-    The lag minimising the blocked-CV error is kept. Returns (model, lag, {lag: cv_error_px}).
+    The lag minimising the blocked-CV error (Ridge) is kept; the final `kind` of model is then fitted,
+    with the earlier sessions `history` = (X, Y_px) in its training data. Returns (model, lag, {lag: cv_error_px}).
     """
     R = R[usable_frames(R)]
     t, X, scale = R[:, 0], R[:, _F0:_F1], np.array(screen_size, float)
@@ -242,7 +243,7 @@ def fit_continuous(path: PursuitPath, R: np.ndarray, screen_size, lags=LAGS_S):
         pred = cross_val_predict(build_pipeline(1.0), X, Y / scale, cv=folds) * scale
         curve[lag] = float(np.linalg.norm(pred - Y, axis=1).mean())
     lag = min(curve, key=curve.get)
-    model = GazeModel(screen_size).fit(X, path.target_at(t - lag), folds=folds)
+    model = GazeModel(screen_size, kind).fit(X, path.target_at(t - lag), folds=folds, history=history)
     return model, lag, curve
 
 
@@ -274,10 +275,10 @@ class ContinuousCalibration:
     def complete(self) -> bool:
         return len(self.X_val) == len(self.val_targets)
 
-    def fit(self) -> tuple[GazeModel, ErrorReport, dict]:
+    def fit(self, kind: str = "ridge", history=None) -> tuple[GazeModel, ErrorReport, dict]:
         assert self.complete, "validation points missing"
         R = np.array(self.records)
-        model, self.lag_s, curve = fit_continuous(self.path, R, self.screen_size)
+        model, self.lag_s, curve = fit_continuous(self.path, R, self.screen_size, kind=kind, history=history)
         err = np.linalg.norm(model.predict(np.array(self.X_val)) - self.val_targets, axis=1)
         diag = float(np.hypot(*self.screen_size))
         report = ErrorReport(float(np.median(err)), float(np.percentile(err, 90)),

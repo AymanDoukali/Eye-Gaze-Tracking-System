@@ -39,6 +39,11 @@ FILTER_MIN_CUTOFF = _c["filter"]["min_cutoff"]
 FILTER_BETA = _c["filter"]["beta"]
 
 ALPHAS = _tuple(_c["model"]["alphas"])
+MODEL_KIND = _c["model"]["continuous_kind"]
+MLP_HIDDEN = _tuple(_c["model"]["mlp_hidden"])
+MLP_ALPHA = _c["model"]["mlp_alpha"]
+USE_HISTORY = _c["model"]["use_history"]
+ELLIPSE_QUANTILE = _c["model"]["ellipse_quantile"]
 
 GRID = _tuple(_c["calibration"]["grid"])
 MARGIN = _c["calibration"]["margin"]

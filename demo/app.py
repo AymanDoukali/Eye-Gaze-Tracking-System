@@ -21,12 +21,15 @@ from gazetrack.config import (
     MIN_CAMERA_FPS,
     MLFLOW_EXPERIMENT,
     MLFLOW_URI,
+    MODEL_KIND,
     POINT_TIMEOUT_S,
     SETTLE_S,
+    USE_HISTORY,
     VALIDATION_SETTLE_S,
     WARN_PCT,
     WINDOW_NAME,
 )
+from gazetrack.history import load_history
 
 DATA, WIN = DATA_DIR, WINDOW_NAME
 
@@ -194,17 +197,26 @@ def calibrate_continuous(cam, tracker, screen, posture="free", cam_fps=float("na
         else:
             wait_key(screen, ["Visage non detecte ou regard instable.", "Verifiez l'eclairage. Echap."], {27})
             return None
-    model, report, info = session.fit()
+    history = load_history(screen) if USE_HISTORY else None  # earlier sessions; the new one is not saved yet
+    model, report, info = session.fit(MODEL_KIND, history)
     DATA.mkdir(exist_ok=True)
     raw_path = DATA / f"calibration-{datetime.now().strftime('%Y%m%d-%H%M%S')}.npz"
     session.save_raw(raw_path, posture=posture, cam_fps=cam_fps)
     lag_ms = info["lag_s"] * 1000
-    log_to_mlflow(raw_path, {"mode": "continuous", "screen": f"{w}x{h}", "posture": posture,
-                             "n_frames": info["n_frames"], "alpha": model.alpha, "lag_ms": lag_ms},
-                  val_metrics(report, model, cam_fps))
-    print(report, f"| alpha={model.alpha} lag={lag_ms:.0f}ms blocks-cv={model.cv_error_px:.0f}px frames={info['n_frames']}")
+    a, b, _ = model.ellipse()
+    inside = int(model.inside_ellipse(model.predict(np.array(session.X_val)) - session.val_targets).sum())
+    log_to_mlflow(raw_path, {"mode": "continuous", "screen": f"{w}x{h}", "posture": posture, "model": model.kind,
+                             "n_frames": info["n_frames"], "n_history": model.n_history, "alpha": model.alpha,
+                             "lag_ms": lag_ms},
+                  {**val_metrics(report, model, cam_fps), "ellipse_a_px": a, "ellipse_b_px": b,
+                   "val_inside_ellipse": inside})
+    print(report, f"| model={model.kind} lag={lag_ms:.0f}ms blocks-cv={model.cv_error_px:.0f}px "
+                  f"frames={info['n_frames']}+{model.n_history} history | ellipse {a:.0f}x{b:.0f}px, "
+                  f"{inside}/{len(session.X_val)} validation points inside")
     key = finish(model, report, raw_path, screen,
-                 [f"Retard de poursuite : {lag_ms:.0f} ms   Erreur par blocs : {model.cv_error_px:.0f} px"])
+                 [(f"Retard : {lag_ms:.0f} ms   Erreur par blocs : {model.cv_error_px:.0f} px   "
+                  f"Historique : {model.n_history} frames"),
+                  f"Zone a 90 % : ellipse {a:.0f} x {b:.0f} px   {inside}/{len(session.X_val)} points de verification dedans"])
     return None if key is None else (model if key == 32 else calibrate_continuous(cam, tracker, screen, posture, cam_fps))
 
 
@@ -218,6 +230,12 @@ def live(cam, tracker, screen):
         canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
         if est:
             color = (0, 0, 255) if est.blinking else (0, 255, 0)
+            if est.ellipse and not est.blinking:  # zone that holds 90 % of the errors, faint
+                a, b, angle = est.ellipse
+                zone = canvas.copy()
+                cv2.ellipse(zone, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (90, 90, 0), -1)
+                cv2.addWeighted(zone, 0.5, canvas, 0.5, 0, canvas)
+                cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
             cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
         text(canvas, [f"FPS {fps:.0f}   r: recalibrer   Echap: quitter"], y0=40)
         cv2.imshow(WIN, canvas)

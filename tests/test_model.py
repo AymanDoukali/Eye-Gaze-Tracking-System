@@ -37,3 +37,16 @@ def test_save_load_roundtrip(tmp_path):
     model.save(tmp_path / "m.joblib")
     loaded = GazeModel.load(tmp_path / "m.joblib")
     np.testing.assert_allclose(loaded.predict(X), model.predict(X))
+
+
+def test_mlp_with_history_and_error_ellipse():
+    X, Y, g = _data(n_points=30, frames=4)
+    Xh, Yh, _ = _data(n_points=20, frames=4, seed=5)
+    folds = [(np.flatnonzero(g % 4 != k), np.flatnonzero(g % 4 == k)) for k in range(4)]
+    model = GazeModel(SCREEN, "mlp").fit(X, Y, folds=folds, history=(Xh, Yh))
+    assert model.n_history == len(Xh) and model.cv_error_px < 150
+    a, b, angle = model.ellipse()
+    assert a >= b > 0 and -180 <= angle <= 180
+    Xt, Yt, _ = _data(seed=1)
+    inside = model.inside_ellipse(model.predict(Xt) - Yt).mean()
+    assert 0.7 < inside <= 1.0  # the 90 % ellipse holds most unseen points

@@ -22,6 +22,7 @@ class GazeEstimate:
     x: float  # screen pixels
     y: float
     blinking: bool  # True: eyes closed, (x, y) is the last valid estimate
+    ellipse: tuple | None = None  # (semi-major px, semi-minor px, angle deg): zone holding most errors
 
 
 class GazeTracker:
@@ -64,9 +65,9 @@ class GazeTracker:
         else:
             blinking = False
         if blinking:
-            return GazeEstimate(self._last.x, self._last.y, True) if self._last else None
+            return GazeEstimate(self._last.x, self._last.y, True, self._last.ellipse) if self._last else None
         x, y = self._filter(self.model.predict(feats.vector)[0], time.monotonic())
-        self._last = GazeEstimate(float(x), float(y), False)
+        self._last = GazeEstimate(float(x), float(y), False, self.model.ellipse())
         return self._last
 
     def close(self) -> None:

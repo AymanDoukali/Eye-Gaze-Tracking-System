@@ -7,6 +7,9 @@ Models
                         virtual eye; the head points at a region, the eyes move inside it
   mlp                   MLP on all 6 features
   gp                    Gaussian process, kernel linear + RBF (ARD) + noise; predicts an uncertainty
+  xy_ridge, xy_mlp      two independent models, one for x and one for y, each tuned on its own axis
+  xy_*_diag             same, with x fed only the horizontal features (iris u, head x) and y only the
+                        vertical ones (iris v, head y)
 
 Evaluations. Hyper-parameters are always tuned by an inner purged group CV on the training data
 only (nested): no test sample ever influences a choice.
@@ -21,6 +24,7 @@ we report how often the truth falls inside the 50 % and 90 % ellipses, and the 9
 
     uv run python scripts/compare_models.py              # every model (~15-30 min on 8 cores)
     uv run python scripts/compare_models.py ridge gp     # chosen models
+    uv run python scripts/compare_models.py xy_ridge xy_mlp ridge mlp   # x/y separate models vs joint ones
 """
 import glob
 import os
@@ -96,7 +100,33 @@ class SubsampledGP(RegressorMixin, BaseEstimator):
         return self.gp_.predict(self.sc_.transform(X), return_std=return_std)
 
 
+class PerAxis(RegressorMixin, BaseEstimator):
+    """One independent model per screen axis, each on its own feature columns."""
+
+    def __init__(self, est_x=None, est_y=None, cols_x=None, cols_y=None):
+        self.est_x, self.est_y, self.cols_x, self.cols_y = est_x, est_y, cols_x, cols_y
+
+    def fit(self, X, Y):
+        self.fx_ = clone(self.est_x).fit(X[:, self.cols_x], Y[:, 0])
+        self.fy_ = clone(self.est_y).fit(X[:, self.cols_y], Y[:, 1])
+        return self
+
+    def predict(self, X):
+        return np.c_[self.fx_.predict(X[:, self.cols_x]), self.fy_.predict(X[:, self.cols_y])]
+
+
 ALPHAS = [0.01, 0.1, 1.0, 10.0, 100.0, 1000.0]
+RIDGE_1D = (make_pipeline(StandardScaler(), Ridge()), {"ridge__alpha": ALPHAS})
+MLP_1D = (make_pipeline(StandardScaler(), MLPRegressor(solver="lbfgs", max_iter=1000, random_state=0)),
+          {"mlpregressor__hidden_layer_sizes": [(8,), (32,)], "mlpregressor__alpha": [1.0, 10.0, 100.0]})
+ALL, X_ONLY, Y_ONLY = [0, 1, 2, 3, 4, 5], [0, 2, 4], [1, 3, 5]  # features: iris u,v right, u,v left, head x,y
+
+
+def per_axis(kind, cols_x, cols_y):
+    """A model entry whose x and y models are tuned separately (own hyper-parameters, own features)."""
+    return {"x": (*kind, cols_x), "y": (*kind, cols_y)}
+
+
 MODELS = {
     "ridge": (make_pipeline(StandardScaler(), Ridge()), {"ridge__alpha": ALPHAS}),
     "ridge_oeil_virtuel": (make_pipeline(FunctionTransformer(virtual_eye), StandardScaler(), Ridge()),
@@ -105,6 +135,11 @@ MODELS = {
     "mlp": (make_pipeline(StandardScaler(), MLPRegressor(solver="lbfgs", max_iter=1000, random_state=0)),
             {"mlpregressor__hidden_layer_sizes": [(8,), (32,), (32, 16)], "mlpregressor__alpha": [0.1, 10.0, 100.0]}),
     "gp": (SubsampledGP(), {}),
+    # x and y predicted by two independent models, each tuned on its own axis
+    "xy_ridge": per_axis(RIDGE_1D, ALL, ALL),
+    "xy_ridge_diag": per_axis(RIDGE_1D, X_ONLY, Y_ONLY),  # x only from horizontal features, y from vertical
+    "xy_mlp": per_axis(MLP_1D, ALL, ALL),
+    "xy_mlp_diag": per_axis(MLP_1D, X_ONLY, Y_ONLY),
 }
 
 
@@ -167,16 +202,28 @@ def px_err(yt, yp):
 SCORER = make_scorer(lambda yt, yp: px_err(yt, yp).mean(), greater_is_better=False)
 
 
+def tune_axes(spec, idx, folds):
+    """One search per screen axis, each scored on that axis alone. Returns (PerAxis estimator, params)."""
+    searches = [GridSearchCV(base, grid, cv=folds, n_jobs=-1,
+                             scoring=make_scorer(lambda yt, yp, j=j: np.abs(yt - yp).mean() * S[j],
+                                                 greater_is_better=False)).fit(X[idx][:, cols], YN[idx][:, j])
+                for j, (base, grid, cols) in enumerate(spec.values())]
+    est = PerAxis(searches[0].best_estimator_, searches[1].best_estimator_, spec["x"][2], spec["y"][2])
+    return est.fit(X[idx], YN[idx]), {"x": searches[0].best_params_, "y": searches[1].best_params_}
+
+
 def tune(name, idx, with_cov=True):
     """Best model of family `name` for training samples idx (inner purged 5-fold CV), refitted on idx.
     Returns (estimator, params, residual covariance in px or None)."""
-    base, grid = MODELS[name]
+    spec = MODELS[name]
     folds = purged_folds(idx, 5)
-    if len(ParameterGrid(grid)) > 1:
-        search = GridSearchCV(base, grid, scoring=SCORER, cv=folds, n_jobs=-1).fit(X[idx], YN[idx])
+    if isinstance(spec, dict):
+        est, params = tune_axes(spec, idx, folds)
+    elif len(ParameterGrid(spec[1])) > 1:
+        search = GridSearchCV(spec[0], spec[1], scoring=SCORER, cv=folds, n_jobs=-1).fit(X[idx], YN[idx])
         est, params = search.best_estimator_, search.best_params_
     else:
-        est, params = clone(base).fit(X[idx], YN[idx]), {}
+        est, params = clone(spec[0]).fit(X[idx], YN[idx]), {}
     cov = None
     if with_cov and name != "gp":
         oof = cross_val_predict(clone(est), X[idx], YN[idx], cv=folds, n_jobs=-1)

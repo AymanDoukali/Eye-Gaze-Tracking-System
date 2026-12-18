@@ -8,3 +8,4 @@ data/
 notes.txt
 mlflow.db
 mlruns/
+docs/

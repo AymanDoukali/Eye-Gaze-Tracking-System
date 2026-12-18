@@ -1,5 +1,5 @@
-from gazetrack.calibration import CalibrationSession, ErrorReport
+from gazetrack.calibration import CalibrationSession, ContinuousCalibration, ErrorReport
 from gazetrack.model import GazeModel
 from gazetrack.tracker import GazeEstimate, GazeTracker
 
-__all__ = ["CalibrationSession", "ErrorReport", "GazeEstimate", "GazeModel", "GazeTracker"]
+__all__ = ["CalibrationSession", "ContinuousCalibration", "ErrorReport", "GazeEstimate", "GazeModel", "GazeTracker"]

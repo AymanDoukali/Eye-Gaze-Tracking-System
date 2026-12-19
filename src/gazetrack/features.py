@@ -90,9 +90,15 @@ def blink_mask(t, ear, rho: float = BLINK_RHO) -> np.ndarray:
             if refs and ear[i] < rho * min(refs):
                 core[i] = True
                 break
+    return pad_blink_cores(t, core)
+
+
+def pad_blink_cores(t, core) -> np.ndarray:
+    """Extends the closed-eye frames `core` BLINK_PAD_BEFORE_S earlier and BLINK_PAD_AFTER_S later."""
+    t = np.asarray(t, float)
     tc = t[core]
     if not len(tc):
-        return core
+        return np.asarray(core, bool).copy()
     j = np.searchsorted(tc, t - BLINK_PAD_AFTER_S, "left")  # first core not older than the "after" pad
     return (j < len(tc)) & (tc[np.minimum(j, len(tc) - 1)] <= t + BLINK_PAD_BEFORE_S)
 

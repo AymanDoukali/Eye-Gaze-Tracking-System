@@ -1,0 +1,367 @@
+"""Logic of the calibration protocol, without UI or camera: plan, fixation gate, head and pursuit checks.
+
+Everything here is a pure function or a small state machine fed with frames, so it is tested with
+simulated users. Feature vectors are the 6 of `features.FEATURE_NAMES` (iris u/v right, left, head x/y)."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from gazetrack.config import BLINK_PAD_BEFORE_S, PROTO
+from gazetrack.features import pad_blink_cores
+from gazetrack.model import build_pipeline
+
+EYE = slice(0, 4)  # iris columns of a feature vector
+
+
+# ---------------------------------------------------------------- plan
+@dataclass
+class Target:
+    x: float
+    y: float
+    kind: str            # "fixation" (train) | "validation"
+    anchor: bool = False  # one of the 9 first fixations: they build the fast model that checks the others
+    id: int = 0
+    attempt: int = 1
+
+
+def _order(points: list[Target], first: Target | None, rng, min_dist: float, prev=None) -> list[Target]:
+    """Random order where consecutive targets are at least `min_dist` apart. A random walk can dead-end
+    (only near targets left), so it restarts; if none of 500 tries is perfect, the best one is kept."""
+    best, best_gap = None, -1.0
+    for _ in range(500):
+        left, out, last, gap = list(points), [], prev, np.inf
+        if first is not None:
+            left.remove(first)
+            out.append(last := first)
+        while left:
+            far = [p for p in left if last is None or np.hypot(p.x - last.x, p.y - last.y) >= min_dist]
+            nxt = far[rng.integers(len(far))] if far else max(left, key=lambda p: np.hypot(p.x - last.x, p.y - last.y))
+            gap = min(gap, np.hypot(nxt.x - last.x, nxt.y - last.y)) if last is not None else gap
+            left.remove(nxt)
+            out.append(last := nxt)
+        if gap >= min_dist:
+            return out
+        if gap > best_gap:
+            best, best_gap = out, gap
+    return best
+
+
+def session_plan(screen_size, seed: int = 0, quick: bool = False) -> list[Target]:
+    """Fixation targets in the order they are shown.
+
+    Full: a 5x5 grid of nodes (margin 5 %, random offset <= 1/4 step: corners included) + 8 validation
+    points at the centres of cells (4 near the corners, 4 near the middle). Quick: the 9 anchors + 4
+    corner validation points. The 9 anchors (nodes 0, 2, 4 of each axis, centre first) come first, then
+    the rest shuffled; two consecutive targets are always >= min_jump x diagonal apart: a smaller jump
+    is invisible in the features (1 px of iris ~ 500 px of screen) and a stale gaze would pass."""
+    p = PROTO
+    w, h = screen_size
+    rng = np.random.default_rng(seed)
+    n, m = p["nodes"], p["margin"]
+    axis = np.linspace(m, 1 - m, n)
+    step = axis[1] - axis[0]
+    centre = n // 2
+    nodes = []
+    for j in range(n):
+        for i in range(n):
+            quick_skip = quick and not (i % 2 == 0 and j % 2 == 0)
+            if quick_skip:
+                continue
+            dx, dy = (0.0, 0.0) if (i, j) == (centre, centre) else rng.uniform(-p["jitter"], p["jitter"], 2) * step
+            x, y = np.clip([axis[i] + dx, axis[j] + dy], m, 1 - m)
+            nodes.append((i, j, Target(x * w, y * h, "fixation", anchor=i % 2 == 0 and j % 2 == 0)))
+    c = p["val_cells"]
+    cell = (np.arange(c) + 0.5) / c
+    edge, mid = (0, c - 1), (c // 2 - 1, c // 2)
+    cells = [(i, j) for j in edge for i in edge] + ([] if quick else [(i, j) for j in mid for i in mid])
+    val = [Target(cell[i] * w, cell[j] * h, "validation") for i, j in cells]
+    anchors = [t for _, _, t in nodes if t.anchor]
+    first = next(t for i, j, t in nodes if (i, j) == (centre, centre))
+    md = p["min_jump"] * np.hypot(w, h)
+    head = _order(anchors, first, rng, md)
+    plan = head + _order([t for _, _, t in nodes if not t.anchor] + val, None, rng, md, prev=head[-1])
+    for k, t in enumerate(plan):
+        t.id = k
+    return plan
+
+
+class TrialQueue:
+    """Targets still to show. A failed anchor is redone at once (the fast model depends on it), any other
+    goes to the end; after `max_retries` retries the target is given up (status failed)."""
+
+    def __init__(self, plan: list[Target]):
+        self._q = deque(plan)
+        self.failed: list[Target] = []
+
+    def __bool__(self):
+        return bool(self._q)
+
+    def next(self) -> Target:
+        return self._q.popleft()
+
+    def report(self, target: Target, ok: bool) -> None:
+        if ok:
+            return
+        if target.attempt > PROTO["max_retries"]:
+            self.failed.append(target)
+            return
+        target.attempt += 1
+        (self._q.appendleft if target.anchor else self._q.append)(target)
+
+
+# ---------------------------------------------------------------- fast model
+def _axis_features(V: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    V = np.atleast_2d(V)
+    return np.c_[(V[:, 0] + V[:, 2]) / 2, V[:, 4]], np.c_[(V[:, 1] + V[:, 3]) / 2, V[:, 5]]
+
+
+class FastModel:
+    """Two ridge models (x <- mean iris u + head x, y <- mean iris v + head y) on one vector per fixation.
+    Built after the 9 anchors, it only decides whether a later fixation is plausible, with radius R."""
+
+    def __init__(self, screen_size):
+        self.screen_size = np.array(screen_size, float)
+        self.r_px = np.inf
+
+    def _fit(self, V, Y):
+        fx, fy = _axis_features(V)
+        return build_pipeline(1.0).fit(fx, Y[:, 0]), build_pipeline(1.0).fit(fy, Y[:, 1])
+
+    def fit(self, V, Y) -> FastModel:
+        """V: (n, 6) median feature vector per accepted fixation, Y: (n, 2) targets in px."""
+        V, Y = np.asarray(V, float), np.asarray(Y, float)
+        self._mx, self._my = self._fit(V, Y)
+        loo = []
+        for i in range(len(V)):
+            keep = np.arange(len(V)) != i
+            mx, my = self._fit(V[keep], Y[keep])
+            fx, fy = _axis_features(V[i])
+            loo.append(np.hypot(mx.predict(fx)[0] - Y[i, 0], my.predict(fy)[0] - Y[i, 1]))
+        self.loo_px = np.array(loo)
+        self.r_px = max(PROTO["r_loo_mult"] * float(np.median(loo)), PROTO["r_min_frac"] * float(np.hypot(*self.screen_size)))
+        return self
+
+    def predict(self, V) -> np.ndarray:
+        fx, fy = _axis_features(V)
+        return np.c_[self._mx.predict(fx), self._my.predict(fy)]
+
+    def error_px(self, V, target_xy) -> np.ndarray:
+        return np.hypot(*(self.predict(V) - np.asarray(target_xy, float)).T)
+
+
+# ---------------------------------------------------------------- fixation gate
+@dataclass
+class GateResult:
+    ok: bool
+    reasons: list = field(default_factory=list)
+    t_move: float | None = None   # the displacement was seen
+    t_win0: float | None = None   # the eye landed: the window starts
+    t_win1: float | None = None
+    vec: np.ndarray | None = None  # median feature vector of the valid frames of the window
+    dispersion: float = np.nan     # in sigma0
+    valid_frac: float = np.nan
+    err_px: float = np.nan         # distance of the fast-model prediction to the target
+
+
+class FixationGate:
+    """Decides, from the frames after a target appeared, whether the eye really sat on it.
+
+    Appearance -> displacement seen (mean of 5 frames > displace_sigma x sigma0 away from before) ->
+    landing (gaze still for landing_s) -> window of window_s -> accepted when enough frames are valid
+    (face, outside the blink mask computed from the window itself: the eye does not move, so the 75th percentile of
+    its EAR (robust to a long closure) is the open-eye reference at this height; the window is extended up to twice its length for that), the dispersion is small, and, for training targets
+    once a fast model exists, the prediction is within R of the target. Timeout -> result not ok.
+    shortcut: the displacement is not checked for its direction, only its size."""
+
+    def __init__(self, sigma: np.ndarray, rho: float):
+        self.sigma = np.maximum(np.asarray(sigma, float), 1e-6)
+        self.rho = rho
+        self._past: deque = deque(maxlen=60)  # frames before the target appeared
+        self._frames: list = []
+        self._phase = "idle"
+
+    def push(self, t: float, vec, ear: float, face: bool) -> GateResult | None:
+        """Feed every frame. Returns the result once decided, None before."""
+        fr = (t, np.asarray(vec, float) if face else None, ear, face)
+        if self._phase == "idle":
+            self._past.append(fr)
+            return None
+        self._frames.append(fr)
+        p = PROTO
+        if self._phase == "move":
+            recent = [f[1][EYE] for f in self._frames[-5:] if f[3]]
+            if self._base is not None and len(recent) == 5:
+                d = (np.mean(recent, axis=0) - self._base) / self.sigma[EYE]
+                if np.sqrt(np.mean(d**2)) > p["displace_sigma"]:
+                    self._t_move, self._phase, self._still0 = t, "land", None
+            if self._phase == "move" and t - self._t0 > p["timeout_s"]:
+                return self._end(False, ["no_displacement"])
+        if self._phase == "land":
+            prev = self._frames[-2] if len(self._frames) > 1 else None
+            moved = (not face) or prev is None or not prev[3] or np.sqrt(
+                np.mean(((fr[1][EYE] - prev[1][EYE]) / self.sigma[EYE]) ** 2)) > 2.5  # pure noise gives ~1.4
+            if moved:
+                self._still0 = None
+            elif self._still0 is None:
+                self._still0 = prev[0]
+            if self._still0 is not None and t - self._still0 >= p["landing_s"]:
+                self._t_win0, self._phase = self._still0, "window"
+            elif t - self._t0 > p["timeout_s"]:
+                return self._end(False, ["no_landing"])
+        if self._phase == "window" and t - self._t_win0 >= p["window_s"]:
+            # a blink masks ~0.4 s around it: wait (up to twice the window) until enough valid frames are in
+            return self._decide(final=t - self._t_win0 >= 2 * p["window_s"])
+        return None
+
+    def start(self, t: float, median_disp: float | None = None, plausible=None) -> None:
+        """The target has just appeared. `median_disp`: median dispersion (sigma0) of the fixations already
+        accepted at this height. `plausible(vec) -> (within R, distance px)`: fast model, None before it exists."""
+        before = [f[1][EYE] for f in self._past if f[3] and t - 0.4 <= f[0] <= t]
+        self._base = np.median(before, axis=0) if len(before) >= 3 else None
+        self._t0, self._phase, self._frames = t, "move", []
+        self._median_disp, self._plausible = median_disp, plausible
+        self._t_move = self._t_win0 = None
+
+    def _end(self, ok, reasons, **kw) -> GateResult:
+        self._phase = "idle"
+        self._past.clear()
+        return GateResult(ok, reasons, self._t_move, self._t_win0, **kw)
+
+    def _decide(self, final: bool) -> GateResult | None:
+        p = PROTO
+        t_now = self._frames[-1][0]  # the last frames cannot be judged yet: a blink may still start (pre-pad)
+        win = [f for f in self._frames if self._t_win0 <= f[0] <= t_now - BLINK_PAD_BEFORE_S]
+        t = np.array([f[0] for f in win])
+        face = np.array([f[3] for f in win])
+        ear = np.array([f[2] if f[3] else np.nan for f in win])
+        core = face & (ear < self.rho * np.nanpercentile(ear, 75)) if face.any() else face
+        valid = face & ~pad_blink_cores(t, core)
+        frac = float(valid.mean())
+        kw = {"t_win1": float(t[-1]), "valid_frac": frac}
+        reasons = []
+        valid_s = valid.sum() * (t[-1] - t[0]) / max(len(t) - 1, 1) if len(t) > 1 else 0.0  # seconds of valid frames
+        if valid_s < p["min_valid"] * p["window_s"] or valid.sum() < 5:
+            return self._end(False, ["few_valid_frames"], **kw) if final else None
+        V = np.array([f[1] for f, v in zip(win, valid, strict=True) if v])
+        med = np.median(V, axis=0)
+        disp = float(np.mean(1.4826 * np.median(np.abs(V[:, EYE] - med[EYE]), axis=0) / self.sigma[EYE]))
+        limit = max(p["disp_floor_sigma"], p["disp_ratio"] * (self._median_disp or 0.0))
+        if disp > limit:
+            reasons.append("dispersion")
+        err = np.nan
+        if self._plausible is not None:
+            near, err = self._plausible(med)
+            if not near:
+                reasons.append("implausible")
+        return self._end(not reasons, reasons, vec=med, dispersion=disp, err_px=err, **kw)
+
+
+# ---------------------------------------------------------------- head trials
+class HeadGauge:
+    """8 sectors around the target: a sector lights when the head's forward axis has moved at least
+    head_amp from its start in that direction. The trial ends when all are lit (or after a time limit)."""
+
+    def __init__(self, base_xy):
+        self.base = np.asarray(base_xy, float)
+        self.lit = np.zeros(8, bool)
+
+    def update(self, vec) -> np.ndarray:
+        off = np.asarray(vec, float)[4:6] - self.base
+        if np.hypot(*off) >= PROTO["head_amp"]:
+            self.lit[int((np.arctan2(off[1], off[0]) + np.pi) / (2 * np.pi) * 8) % 8] = True
+        return self.lit
+
+    @property
+    def done(self) -> bool:
+        return bool(self.lit.all())
+
+
+def head_compensation(V: np.ndarray) -> float:
+    """Mean correlation between the iris and the head on a head trial (eyes held on a fixed target):
+    the iris counter-rotates, so it is negative; above head_corr the eye followed the head."""
+    V = np.asarray(V, float)
+    u, v = (V[:, 0] + V[:, 2]) / 2, (V[:, 1] + V[:, 3]) / 2
+    c = [np.corrcoef(a, b)[0, 1] for a, b in ((u, V[:, 4]), (v, V[:, 5])) if a.std() > 0 and b.std() > 0]
+    return float(np.mean(c)) if c else np.nan
+
+
+# ---------------------------------------------------------------- pursuit
+class SweepPath:
+    """Random point-to-point sweeps (cosine speed profile, rest at each end): starts and stops are
+    sharp, which a slow sinusoid does not give. `target_at(t)` for t seconds since the start."""
+
+    def __init__(self, screen_size, duration_s: float, seed: int = 0):
+        p, rng = PROTO, np.random.default_rng(seed)
+        w, h = screen_size
+        a = np.array([0.1 * w, 0.12 * h])
+        segs, t = [(0.0, 1.5, a, a)], 1.5
+        while t < duration_s + 3:
+            while True:
+                b = np.array([(0.07 + 0.86 * rng.random()) * w, (0.1 + 0.8 * rng.random()) * h])
+                if np.hypot(*(b - a)) >= p["sweep_min_px"]:
+                    break
+            d = max(1.0, np.hypot(*(b - a)) / rng.choice(p["sweep_speeds"]))
+            segs += [(t, t + d, a, b), (t + d, t + d + p["sweep_rest_s"], b, b)]
+            t += d + p["sweep_rest_s"]
+            a = b
+        self.t1 = np.array([s[1] for s in segs])
+        self.t0 = np.array([s[0] for s in segs])
+        self.a = np.array([s[2] for s in segs])
+        self.b = np.array([s[3] for s in segs])
+
+    def target_at(self, t) -> np.ndarray:
+        t = np.atleast_1d(np.asarray(t, float))
+        i = np.minimum(np.searchsorted(self.t1, t, "right"), len(self.t1) - 1)
+        k = np.clip((t - self.t0[i]) / (self.t1[i] - self.t0[i]), 0, 1)
+        e = ((1 - np.cos(np.pi * k)) / 2)[:, None]
+        return self.a[i] + (self.b[i] - self.a[i]) * e
+
+
+def pursuit_lost(t, err_px, r_px: float, min_s: float = 0.3) -> np.ndarray:
+    """Frames where the fast model is further than R from the dot for more than `min_s`: the eye was
+    somewhere else. NaN errors (no face) end a run without being flagged."""
+    bad = np.nan_to_num(np.asarray(err_px, float), nan=0.0) > r_px
+    lost = np.zeros(len(t), bool)
+    i = 0
+    while i < len(t):
+        if not bad[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(t) and bad[j]:
+            j += 1
+        if t[j - 1] - t[i] >= min_s:
+            lost[i:j] = True
+        i = j
+    return lost
+
+
+def lag_diagnostic(t, pred_xy, ok, target_fn, block_s: float = 8.0, fs: float = 30.0, max_lag_s: float = 0.5) -> dict:
+    """Cross-correlation of the velocity of the predicted gaze with the dot's: lag of the best match, overall
+    and per block of ~block_s. It is only a diagnostic: with a webcam the blocks disagree (`iqr_s` large),
+    so labels use the fixed reference lag. Returns {lag_s, blocks_s, iqr_s}."""
+    t, ok = np.asarray(t, float), np.asarray(ok, bool)
+    g = np.arange(t[0], t[-1], 1 / fs)
+    pred = np.c_[np.interp(g, t[ok], np.asarray(pred_xy)[ok, 0]), np.interp(g, t[ok], np.asarray(pred_xy)[ok, 1])]
+    near = np.array([np.abs(t[ok] - x).min() < 2 / fs * 3 for x in g]) if ok.any() else np.zeros(len(g), bool)
+    k = int(0.2 * fs)  # velocity over +-0.2 s
+    vp = (pred[2 * k:] - pred[:-2 * k]) / 0.4
+    vt = (target_fn(g[2 * k:]) - target_fn(g[:-2 * k])) / 0.4
+    good = near[2 * k:] & near[:-2 * k]
+    lags = np.arange(0, int(max_lag_s * fs) + 1)
+
+    def best(lo, hi):
+        sc = []
+        for L in lags:  # the eye at j follows the dot at j - L
+            a, b, m = vp[lo + L:hi], vt[lo:hi - L], good[lo + L:hi] & good[lo:hi - L]
+            sc.append(np.nan if m.sum() < 10 else (a[m] * b[m]).sum() / np.sqrt((a[m] ** 2).sum() * (b[m] ** 2).sum()))
+        return lags[int(np.nanargmax(sc))] / fs if not np.all(np.isnan(sc)) else np.nan
+
+    n = len(vp)
+    nb = max(2, round((t[-1] - t[0]) / block_s))
+    blocks = [best(b * n // nb, (b + 1) * n // nb) for b in range(nb)]
+    q = np.nanpercentile(blocks, [25, 75]) if not np.all(np.isnan(blocks)) else [np.nan, np.nan]
+    return {"lag_s": best(0, n), "blocks_s": blocks, "iqr_s": float(q[1] - q[0])}

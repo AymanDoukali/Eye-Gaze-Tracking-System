@@ -80,9 +80,30 @@ continuous:
   blocks: 8                           # contiguous time blocks for blocked cross-validation
   purge_s: 1.0                        # frames this close to a held-out block are dropped from training
 
-# Schema-3 protocol (gazetrack.session / gazetrack.protocol)
+# Schema-3 protocol (gazetrack.protocol): plan, fixation gate, head and pursuit checks
 protocol:
   lag_prior_s: 0.12                   # pursuit labels: the dot was here 0.12 s ago (the true lag is not measurable with a webcam)
+  nodes: 5                            # fixation nodes: nodes x nodes grid
+  margin: 0.05
+  jitter: 0.25                        # random offset of a node, in fractions of the grid step
+  val_cells: 4                        # validation points: centres of the cells of a val_cells x val_cells grid (corners + middle)
+  min_jump: 0.25                      # distance between two consecutive targets, fraction of the screen diagonal
+  displace_sigma: 4                   # the gaze moved when the mean of 5 frames is this many sigma0 from before
+  landing_s: 0.15                     # gaze still this long = the eye landed
+  window_s: 0.8                       # frames kept after the landing
+  timeout_s: 3.0
+  min_valid: 0.7                      # share of window frames outside the blink mask and with a face
+  disp_floor_sigma: 2.5               # dispersion limit: max(this x sigma0, disp_ratio x median of accepted ones in the same height band)
+  disp_ratio: 2.0
+  r_loo_mult: 3                       # plausibility radius R = max(this x median LOO residual, r_min_frac x diagonal)
+  r_min_frac: 0.12
+  max_retries: 2
+  head_amp: 0.06                      # head forward-axis offset that lights a sector of the head gauge (~3.5 degrees)
+  head_corr: -0.5                     # head trial is good when the iris counter-rotates: correlation under this
+  sweep_min_px: 350
+  sweep_speeds: [200, 300, 380]       # px/s, mean speed of a sweep
+  sweep_rest_s: 0.25
+  drift_alert_sigma: 8                # provisional: human repeatability floor is 3-5 sigma0
 
 demo:
   window: gazetrack

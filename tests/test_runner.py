@@ -101,11 +101,11 @@ def test_escape_leaves_a_readable_incomplete_file(tmp_path):
     rec = SessionRecorder(tmp_path / "calibration-esc.npz", SCREEN)
     run = Runner(SCREEN, rec, quick=True).run()
     user, view = SimUser(1), next(run)
-    for _ in range(40):
+    for _ in range(300):
         view = run.send(user.frame(view))
     try:
         run.send(Frame(user.t + DT, 99, None, 27))
     except StopIteration:
         pass
     s = load_session3(tmp_path / "calibration-esc.npz")
-    assert s["meta"]["status"] == "incomplet" and len(s["frm_t"]) == 40  # Esc itself is not a frame
+    assert s["meta"]["status"] == "incomplet" and 0 < len(s["frm_t"]) < 300  # the cards are not recorded, Esc itself is not a frame

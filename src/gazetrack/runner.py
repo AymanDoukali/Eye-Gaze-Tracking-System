@@ -110,6 +110,7 @@ class Runner:
         self._skip_move: set = set()     # targets whose retry has no jump to look for
         self._val_vec: dict = {}
         self._fps_t: list = []
+        self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
 
     # ------------------------------------------------------------ plumbing
@@ -117,7 +118,8 @@ class Runner:
         if frame.key == KEY_ESC:
             raise Abort
         f = frame.feats
-        self.rec.add_frame(frame.t, frame.idx, f)
+        if self.recording:
+            self.rec.add_frame(frame.t, frame.idx, f)
         self._hist.append((frame.t, f.vector if f else None, f.ear if f else np.nan, f is not None))
         if view.target is not None:
             self.rec.add_stim(frame.t, self._step, self._trial, *view.target)
@@ -125,6 +127,7 @@ class Runner:
     def _show(self, view: View):
         """Display `view`, wait for the next frame, record it. A face lost for more than 0.5 s pauses the
         session until it is back for 1 s; the caller then finds `self._paused` set and restarts its trial."""
+        self.recording = view.kind in ("target", "gauge", "pause")  # not the minutes spent reading a card
         frame = yield view
         self._ingest(frame, view)
         self._fps_t = (self._fps_t + [frame.t])[-31:]
@@ -273,8 +276,11 @@ class Runner:
             queue.report(tg, ok)
             if ok:
                 if tg.kind == "fixation":
-                    if tg.anchor:
+                    if tg.anchor or self.fast is not None:
                         anchors.append((res.vec, (tg.x, tg.y)))
+                        if self.fast is not None:  # more points -> smaller LOO residual -> tighter R
+                            V, Y = zip(*anchors, strict=True)
+                            self.fast = FastModel(self.screen).fit(np.array(V), np.array(Y))
                     self.band_disp[self._band(tg.y)].append(res.dispersion)
                 else:
                     self._val_vec[(round(tg.x), round(tg.y))] = res.vec
@@ -380,7 +386,9 @@ class Runner:
         if face.mean() < PROTO["min_valid"]:
             reasons.append("face_missing")
         corr = head_compensation(V[face]) if gauge and face.sum() > 10 else np.nan
-        if corr > PROTO["head_corr"]:
+        if gauge and face.sum() > 10 and V[face][:, 4].std() < PROTO["head_min_std"]:
+            reasons.append("head_not_moved")  # no horizontal head motion: nothing to check or learn here
+        elif corr > PROTO["head_corr"]:
             reasons.append("eyes_followed_head")
         self.rec.add_trial(id=tid, step=2, kind="head", split="train", tx=pos[0], ty=pos[1], attempt=1, t_appear=t0,
                            t_win0=t0 + 0.5, t_win1=frame.t, status="ok" if not reasons else "suspect",

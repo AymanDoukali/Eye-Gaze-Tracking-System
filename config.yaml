@@ -99,9 +99,11 @@ protocol:
   disp_ratio: 2.0
   r_loo_mult: 3                       # plausibility radius R = max(this x median LOO residual, r_min_frac x diagonal)
   r_min_frac: 0.12
+  r_max_frac: 0.3                     # with 9 noisy anchors the LOO residual is huge (corners are extrapolated): R must stay a real filter
   max_retries: 2
   head_amp: 0.06                      # head forward-axis offset that lights a sector of the head gauge (~3.5 degrees)
-  head_corr: -0.5                     # head trial is good when the iris counter-rotates: correlation under this
+  head_corr: -0.5                     # head trial is good when the iris counter-rotates horizontally: correlation under this
+  head_min_std: 0.02                  # the head must have moved this much (std of its forward axis) for the trial to count
   sweep_min_px: 350
   sweep_speeds: [200, 300, 380]       # px/s, mean speed of a sweep
   sweep_rest_s: 0.25

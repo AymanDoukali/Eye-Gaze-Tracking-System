@@ -145,7 +145,8 @@ class FastModel:
             fx, fy = _axis_features(V[i])
             loo.append(np.hypot(mx.predict(fx)[0] - Y[i, 0], my.predict(fy)[0] - Y[i, 1]))
         self.loo_px = np.array(loo)
-        self.r_px = max(PROTO["r_loo_mult"] * float(np.median(loo)), PROTO["r_min_frac"] * float(np.hypot(*self.screen_size)))
+        diag = float(np.hypot(*self.screen_size))
+        self.r_px = float(np.clip(PROTO["r_loo_mult"] * np.median(loo), PROTO["r_min_frac"] * diag, PROTO["r_max_frac"] * diag))
         return self
 
     def predict(self, V) -> np.ndarray:
@@ -302,12 +303,13 @@ class HeadGauge:
 
 
 def head_compensation(V: np.ndarray) -> float:
-    """Mean correlation between the iris and the head on a head trial (eyes held on a fixed target):
-    the iris counter-rotates, so it is negative; above head_corr the eye followed the head."""
+    """Correlation between the mean iris u and the head's horizontal axis on a head trial (eyes held on a
+    fixed target): the iris counter-rotates, so it is negative (-0.8 on real data when the head moves);
+    above head_corr the eye followed the head. NaN when the head hardly moved. Horizontal only: the
+    vertical correlation was positive whichever way the eyes behaved (lids and camera angle)."""
     V = np.asarray(V, float)
-    u, v = (V[:, 0] + V[:, 2]) / 2, (V[:, 1] + V[:, 3]) / 2
-    c = [np.corrcoef(a, b)[0, 1] for a, b in ((u, V[:, 4]), (v, V[:, 5])) if a.std() > 0 and b.std() > 0]
-    return float(np.mean(c)) if c else np.nan
+    u = (V[:, 0] + V[:, 2]) / 2
+    return float(np.corrcoef(u, V[:, 4])[0, 1]) if V[:, 4].std() > PROTO["head_min_std"] and u.std() > 0 else np.nan
 
 
 # ---------------------------------------------------------------- pursuit

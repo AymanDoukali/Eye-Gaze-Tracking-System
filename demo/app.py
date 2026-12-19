@@ -158,7 +158,8 @@ def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm):
                     rho=last_session_value(folder, screen, "rho") if quick else None,
                     cm_per_px=mon_mm[0] / 10 / screen[0] if mon_mm[0] else None)
     run = runner.run()
-    cam.on_frame = video.put  # every captured frame goes to the video, whatever the processing speed
+    # every captured frame of a task goes to the video, whatever the processing speed (not the time spent on cards)
+    cam.on_frame = lambda *a: video.put(*a) if runner.recording else None
     last_idx, key, preview = -1, None, None
     try:
         view = next(run)

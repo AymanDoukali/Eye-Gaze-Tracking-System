@@ -34,6 +34,15 @@ blink:
   min_samples: 10                     # below this the fixed threshold applies
   fallback_ear: 0.18                  # fixed threshold while history is short
   hold_frames: 2                      # frames ignored after a blink (eyelid still moving)
+  # Offline mask (features.blink_mask): a blink is an event, a dip with open eyes on BOTH sides in time;
+  # looking down is a lasting step, so it is not a blink whatever the EAR level.
+  rho_default: 0.5                    # blink if EAR < rho x min(median before, median after)
+  pre_post_s: 0.6                     # reference windows: [t-0.6, t-gap] and [t+gap, t+0.6]
+  gap_s: 0.12
+  far_from_s: 1.0                     # second pair of windows, further away: closures longer than ~0.5 s
+  far_to_s: 2.5
+  pad_before_s: 0.15                  # frames this close BEFORE a blink are masked (lid closing: iris corrupted)
+  pad_after_s: 0.2                    # ... and AFTER it (lid reopening)
 
 # One Euro filter (pixels): lower min_cutoff = smoother at rest, higher beta = less lag on motion.
 filter:

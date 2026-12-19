@@ -21,7 +21,7 @@ from gazetrack.config import (
     VALIDATION_POINTS,
     Z_MAX,
 )
-from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES, blink_flags
+from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES, blink_mask
 from gazetrack.model import GazeModel, build_pipeline
 
 RAW_COLS = ("t", *FEATURE_NAMES, *EXTRA_NAMES)  # t = seconds since the target appeared
@@ -191,7 +191,7 @@ def glitch_mask(F: np.ndarray, z_max: float = Z_MAX) -> np.ndarray:
 
 def usable_frames(R: np.ndarray) -> np.ndarray:
     """Mask of the CONT_COLS rows the model may learn from: after the lead-in, eyes open, no glitch."""
-    return (R[:, 0] >= LEAD_IN_S) & ~blink_flags(R[:, 0], R[:, _EAR]) & glitch_mask(R[:, _F0:_F1])
+    return (R[:, 0] >= LEAD_IN_S) & ~blink_mask(R[:, 0], R[:, _EAR]) & glitch_mask(R[:, _F0:_F1])
 
 
 def time_block_folds(t: np.ndarray, n_blocks: int = BLOCKS, purge_s: float = PURGE_S) -> list:

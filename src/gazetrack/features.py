@@ -8,8 +8,15 @@ import numpy as np
 
 from gazetrack.config import (
     BLINK_FALLBACK_EAR,
+    BLINK_FAR_FROM_S,
+    BLINK_FAR_TO_S,
+    BLINK_GAP_S,
     BLINK_MIN_SAMPLES,
+    BLINK_PAD_AFTER_S,
+    BLINK_PAD_BEFORE_S,
+    BLINK_PRE_POST_S,
     BLINK_RATIO,
+    BLINK_RHO,
     BLINK_WINDOW_S,
     EYE_CORNERS,
     EYE_EAR,
@@ -55,6 +62,38 @@ def blink_flags(t, ear) -> np.ndarray:
     """Replays a recorded (time, EAR) sequence through the same detector as the live tracker."""
     detector = BlinkDetector()
     return np.array([detector(a, b) for a, b in zip(t, ear, strict=True)], dtype=bool)
+
+
+def blink_mask(t, ear, rho: float = BLINK_RHO) -> np.ndarray:
+    """Frames to drop around blinks, from a recorded (time, EAR) sequence (offline: it looks ahead).
+
+    A blink is an event, a dip with open eyes on BOTH sides in time; looking down is a lasting step
+    (the lids lower, EAR 0.30 -> 0.22), so the reference is the LOWER of the median EAR before and
+    after: a step down lowers the reference and nothing is flagged. A frame is a blink core when
+    EAR < rho x reference; the mask extends BLINK_PAD_BEFORE_S before and BLINK_PAD_AFTER_S after each
+    core, because the iris landmarks are corrupted while the lid moves, well outside the closed frames.
+    NaN EAR (no face) is ignored. shortcut: no partial-blink class, no duration split."""
+    t, ear = np.asarray(t, float), np.asarray(ear, float)
+    core = np.zeros(len(t), bool)
+
+    def reference(ti, near, far):  # median EAR of the window [ti+near, ti+far] (both signed), None if too few samples
+        lo, hi = sorted((ti + near, ti + far))
+        seg = ear[np.searchsorted(t, lo, "left"):np.searchsorted(t, hi, "right")]
+        seg = seg[~np.isnan(seg)]
+        return np.median(seg) if len(seg) >= 2 else None
+
+    for i, ti in enumerate(t):
+        # near windows catch blinks; far windows (still before AND after) catch closures longer than the near windows
+        for gap, span in ((BLINK_GAP_S, BLINK_PRE_POST_S), (BLINK_FAR_FROM_S, BLINK_FAR_TO_S)):
+            refs = [r for r in (reference(ti, -gap, -span), reference(ti, gap, span)) if r is not None]
+            if refs and ear[i] < rho * min(refs):
+                core[i] = True
+                break
+    tc = t[core]
+    if not len(tc):
+        return core
+    j = np.searchsorted(tc, t - BLINK_PAD_AFTER_S, "left")  # first core not older than the "after" pad
+    return (j < len(tc)) & (tc[np.minimum(j, len(tc) - 1)] <= t + BLINK_PAD_BEFORE_S)
 
 
 def eye_aspect_ratio(p: np.ndarray) -> float:

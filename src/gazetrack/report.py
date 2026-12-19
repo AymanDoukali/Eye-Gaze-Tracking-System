@@ -22,7 +22,7 @@ from gazetrack.calibration import (
     usable_frames,
 )
 from gazetrack.config import ALPHAS, BLINK_FALLBACK_EAR, EDGE, LEAD_IN_S, SMOOTHING_WINDOWS
-from gazetrack.features import FEATURE_NAMES, blink_flags
+from gazetrack.features import FEATURE_NAMES, blink_mask
 from gazetrack.model import GazeModel, build_pipeline
 
 # Columns of the per-point matrix Xfull: the 6 model features, then EXTRA_NAMES.
@@ -400,7 +400,7 @@ def _continuous_report(cur, previous=()) -> tuple[str, dict]:
     m["block_space_median_px"], m["block_space_mean_px"], m["block_space_p90_px"] = _stats(e_space)
 
     md = [f"# Rapport de calibration continue {cur['name']}", "", "## 1. Session", ""]
-    blink = blink_flags(R[:, 0], R[:, 15])[R[:, 0] >= LEAD_IN_S]
+    blink = blink_mask(R[:, 0], R[:, 15])[R[:, 0] >= LEAD_IN_S]
     glitch = ~glitch_mask(R[:, 3:9])[R[:, 0] >= LEAD_IN_S] & ~blink
     dts = np.diff(R[:, 0])
     m["fps"] = float(1 / np.median(dts[dts < 1]))

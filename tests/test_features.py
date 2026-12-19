@@ -53,3 +53,35 @@ def test_relative_blink_threshold_follows_gaze_down():
     assert set(np.flatnonzero(flags)) == {40, 41, 130, 131}
     d = BlinkDetector()
     assert d(0.0, 0.10)  # no history yet: fixed fallback threshold
+
+
+def _dip(t, ear, t0, depth=0.05, dur=0.2):
+    ear[(t >= t0) & (t < t0 + dur)] = depth
+
+
+def test_blink_mask_ignores_a_step_down_and_finds_blinks_at_any_level():
+    from gazetrack.features import blink_mask
+
+    for fps in (15, 30):
+        t = np.arange(0, 12, 1 / fps)
+        ear = np.where(t < 6, 0.30, 0.18)  # looking down: ratio 0.6, the value that fooled the causal rule
+        _dip(t, ear, 2.0)                    # blink at the top
+        _dip(t, ear, 6.1)                    # blink right after the step (the old reference was still "high")
+        _dip(t, ear, 9.0, depth=0.02)        # blink at the bottom
+        m = blink_mask(t, ear)
+        events = np.flatnonzero(np.diff(m.astype(int)) == 1)
+        assert len(events) == 3, fps
+        assert not m[(t > 4) & (t < 5.7)].any() and not m[(t > 7) & (t < 8.5)].any()  # no false positive on the step
+        for t0 in (2.0, 6.1, 9.0):  # masked from 150 ms before the lid starts closing to 200 ms after it reopens
+            assert m[(t >= t0 - 0.12) & (t < t0 + 0.3)].all() and not m[(t < t0 - 0.2) & (t > t0 - 0.5)].any()
+
+
+def test_blink_mask_masks_long_closures_and_ignores_missing_face():
+    from gazetrack.features import blink_mask
+
+    t = np.arange(0, 8, 1 / 30)
+    ear = np.full(len(t), 0.28)
+    _dip(t, ear, 3.0, dur=1.0)
+    ear[(t > 6) & (t < 6.5)] = np.nan  # no face: neither a blink nor a reason to mask the neighbours
+    m = blink_mask(t, ear)
+    assert m[(t > 3.0) & (t < 4.0)].all() and not m[t < 2.7].any() and not m[t > 4.4].any()

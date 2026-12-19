@@ -16,6 +16,13 @@ camera:
   min_fps: 20                         # below this a warning is shown; never blocking
   offset_mm: [0, 0]                   # camera centre relative to the screen's top centre (x right, y up): unused today, kept with each session
   hfov_deg: 70                        # horizontal field of view of the webcam (data sheet): distance and angles
+  tune:                               # at the start of every calibration: try these settings, keep the best (camera_tune.py)
+    sizes: [[1920, 1080], [1280, 720]]  # tried largest first
+    exposures: [null, -5, -6]         # null = driver auto; else manual DirectShow exposure (log2 s): auto exposure drops to 15 i/s in a dim room
+    target_fps: 24                    # processed frames/s (camera + landmarks) a setting must reach to be good
+    brightness: [80, 190]             # mean grey level of the image that is neither too dark nor burnt
+    warmup_s: 1.0                     # auto exposure needs time to settle
+    measure_s: 1.5
 
 # MediaPipe FaceMesh landmark indices (478 points with iris).
 # "right" = the subject's right eye, which appears on the left of the image.
@@ -92,6 +99,10 @@ protocol:
   min_jump: 0.25                      # distance between two consecutive targets, fraction of the screen diagonal
   displace_sigma: 4                   # the gaze moved when the mean of 5 frames is this many sigma0 from before
   landing_s: 0.15                     # gaze still this long = the eye landed
+  posture_head: 0.03                  # between steps: head forward axis may differ this much from the preparation (~1.7 degrees)
+  posture_dist: 0.08                  # ... eye width (distance to the camera) this share
+  posture_pos: 1.5                    # ... head translation (pose units, ~cm) this much
+  posture_hold_s: 1.0                 # the screen goes on by itself once everything is right this long
   head_displace_sigma: 20             # head free: the head moved this many sigma0 from before = a jump (the iris moves little)
   head_still_sigma: 3.0               # head free: a frame-to-frame head change above this (sigma0) = not landed yet
   window_s: 0.8                       # frames kept after the landing

@@ -9,7 +9,7 @@ Every view is what must be on screen until the next frame. The runner records ev
 `SessionRecorder` (saved after each step, and in a `finally`: Esc or a crash leave a readable file)."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -36,6 +36,8 @@ from gazetrack.protocol import (
     calibrate_rho,
     head_compensation,
     lag_diagnostic,
+    posture_checks,
+    posture_offsets,
     pursuit_lost,
     session_plan,
 )
@@ -116,6 +118,8 @@ class Runner:
         self._head_frames: list = []         # (frames, xy) of the accepted head trials
         self._iris_std: float | None = None  # horizontal std of the iris in the pursuit: reference for "iris fixed"
         self._fps_t: list = []
+        self._recent: deque = deque(maxlen=30)  # (vector, extra) of the latest frames with a face: the posture
+        self._posture_ref = None                # [fwd_x, fwd_y, tx, ty, eye width] of the preparation
         self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
 
@@ -127,6 +131,8 @@ class Runner:
         if self.recording:
             self.rec.add_frame(frame.t, frame.idx, f)
         self._hist.append((frame.t, f.vector if f else None, f.ear if f else np.nan, f is not None))
+        if f:
+            self._recent.append((f.vector, f.extra))
         if view.target is not None:
             self.rec.add_stim(frame.t, self._step, self._trial, *view.target)
 
@@ -158,6 +164,14 @@ class Runner:
             self._lost_since, self._paused, self._pause_span = None, True, (t_lost, frame.t)
         return frame
 
+    def _posture_now(self, n: int = 10):
+        """Median of the last `n` frames: [fwd_x, fwd_y, tx, ty, eye width px], None when there is no face."""
+        r = list(self._recent)[-n:]
+        if len(r) < n // 2 or self._lost_since is not None:
+            return None
+        V, E = np.array([v for v, _ in r]), np.array([e for _, e in r])
+        return np.r_[np.median(V[:, 4:6], axis=0), np.median(E[:, 1:3], axis=0), np.median(E[:, 4:6].mean(axis=1))]
+
     @property
     def fps(self) -> float:
         t = self._fps_t
@@ -188,13 +202,17 @@ class Runner:
             yield from self._prep()
             yield from self._fixations()
             self.rec.save(rho=self.rho, sigma0=self.sigma.tolist())
+            yield from self._posture(2)
             yield from self._heads()
             self.rec.save()
             self._build_head_model()
+            yield from self._posture(3)
             yield from self._pursuit()
             self.rec.save()
+            yield from self._posture(4)
             yield from self._free_head()
             self.rec.save()
+            yield from self._posture(5)
             yield from self._drift()
             return (yield from self._finish())
         except Abort:
@@ -242,6 +260,7 @@ class Runner:
         d = np.diff(V[keep], axis=0)
         self.sigma = np.maximum(1.4826 * np.median(np.abs(d - np.median(d, axis=0)), axis=0) / np.sqrt(2), 1e-4)
         self.centre_vec = np.median(V[keep], axis=0)
+        self._posture_ref = self._posture_now(20)
         self.gate = FixationGate(self.sigma, self.rho)
         self.rec.save(sigma0=self.sigma.tolist())
         if not self.quick:
@@ -265,6 +284,29 @@ class Runner:
                 self._pos_ratios.append(float(np.min(after) / np.median(before)))
             self.rec.add_trial(id=self._new_trial(), step=0, kind="blink_request", split="", tx=pos[0], ty=pos[1],
                                t_appear=t0, status="ok")
+
+    # ---- between two steps: back to the posture of the preparation
+    def _posture(self, step: int):
+        """After the head movements (or a pause) the user sits differently, and the posture of the next step would not be the
+        one of the points before. Shown before every step from the 2nd: the preview, four lights, and the screen goes on by
+        itself once all are right for posture_hold_s. After 10 s Space continues anyway. The offsets are kept as an event."""
+        ref = self._posture_ref
+        if ref is None:
+            return
+        t0 = ok_since = None
+        checks = posture_checks(ref, self._posture_now())
+        while True:
+            late = t0 is not None and self._hist[-1][0] - t0 > 10
+            frame = yield from self._show(View("prep", title=f"Avant l'etape {step} : replacez-vous comme au debut", step=step, checks=checks,
+                                               lines=("Espace : continuer quand meme" if late else "",)))
+            t0 = frame.t if t0 is None else t0
+            now = self._posture_now()
+            checks = posture_checks(ref, now)
+            ok_since = (frame.t if ok_since is None else ok_since) if all(c[1] for c in checks) else None
+            if (ok_since is not None and frame.t - ok_since >= PROTO["posture_hold_s"]) or (late and frame.key == KEY_SPACE):
+                break
+        dh, dist, dpos = posture_offsets(ref, now) if now is not None else (np.nan,) * 3
+        self.rec.add_event(frame.t, "posture", f"step={step} head={dh:.3f} dist={dist:+.2f} pos={dpos:.1f} wait={frame.t - t0:.1f}")
 
     # ---- step 1: fixations
     def _fixations(self):

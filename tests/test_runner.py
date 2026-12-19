@@ -162,6 +162,26 @@ def test_nose_pointing_keeps_the_blocks_where_only_the_vertical_iris_is_noisy(tm
     assert runner.result["meta"]["head_pointing"]["iris_moved_frac"] < 0.1
 
 
+def test_a_posture_screen_comes_before_every_step_from_the_second_and_waits_for_the_user_to_sit_back(tmp_path):
+    user = SimUser(9)
+    orig, seen = user.frame, {}
+
+    def frame(view):  # after the head trials the user sits 0.1 off (~6 degrees); back to place 3 s after the screen asks
+        f = orig(view)
+        if view.kind == "prep" and view.step == 3 and f.feats is not None:
+            seen.setdefault("t0", user.t)
+            if user.t - seen["t0"] < 3.0:
+                f.feats.vector[4:6] += 0.1
+        return f
+
+    user.frame = frame
+    _drive(tmp_path, True, user)
+    s = load_session3(tmp_path / "calibration-sim.npz")
+    ev = {int(d.split()[0].removeprefix("step=")): float(d.split("wait=")[1]) for n, d in zip(s["evt_name"], s["evt_detail"], strict=True) if n == "posture"}
+    assert sorted(ev) == [2, 3, 4, 5]  # before each step from the second
+    assert ev[3] > 3.0 and max(ev[2], ev[4], ev[5]) < ev[3]  # the one who sat wrong waited, the others went on by themselves
+
+
 def test_the_fast_models_never_see_the_history(tmp_path):
     def r_px(history, name):
         rec = SessionRecorder(tmp_path / name, SCREEN)

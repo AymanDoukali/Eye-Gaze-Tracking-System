@@ -8,6 +8,7 @@ from gazetrack.protocol import (
     TrialQueue,
     head_compensation,
     lag_diagnostic,
+    posture_checks,
     pursuit_lost,
     session_plan,
 )
@@ -139,6 +140,18 @@ def test_dispersion_limit_follows_the_height_band():
               for t, v, e, f in _frames(rng, 1.3, A, B)]
     assert _run(wander).reasons == ["dispersion"]  # alone, the unsteady fixation is rejected ...
     assert _run(wander, median_disp=2.5).ok  # ... but accepted when the other fixations at this height are as unsteady
+
+
+def test_posture_checks_flag_the_head_the_distance_and_the_position_with_a_hint():
+    ref = np.array([0.0, 0.18, 0.0, 0.0, 45.0])
+    assert all(ok for _, ok, _ in posture_checks(ref, ref + [0.01, -0.01, 0.3, 0.0, 1.0]))
+    bad = {lab: hint for lab, ok, hint in posture_checks(ref, ref + [0.0, -0.06, 0.0, 0.0, 0.0]) if not ok}
+    assert list(bad) == ["Tete"]  # 0.06 of head tilt: ~3.4 degrees
+    assert [lab for lab, ok, _ in posture_checks(ref, ref + [0, 0, 0, 0, 6.0]) if not ok] == ["Distance"]
+    assert posture_checks(ref, ref + [0, 0, 0, 0, 6.0])[2][2] == "Reculez un peu"  # wider eyes: closer
+    assert posture_checks(ref, ref + [0, 0, 0, 0, -6.0])[2][2] == "Rapprochez-vous"
+    assert [lab for lab, ok, _ in posture_checks(ref, ref + [0, 0, 2.0, 0, 0]) if not ok] == ["Position"]
+    assert posture_checks(ref, None)[0][:2] == ("Visage", False)
 
 
 def test_fast_model_fits_the_anchors_and_flags_a_far_point():

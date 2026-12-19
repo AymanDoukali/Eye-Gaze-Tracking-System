@@ -303,6 +303,26 @@ def calibrate_rho(pos_ratios, neg_ratios) -> tuple[float, float]:
     return float(np.clip(pos + 0.65 * (neg - pos), 0.35, 0.65)), neg - pos
 
 
+# ---------------------------------------------------------------- posture between steps
+def posture_offsets(ref, now) -> tuple[float, float, float]:
+    """How far the user is from the posture of the preparation. Both are [fwd_x, fwd_y, tx, ty, eye width px].
+    Returns (head orientation distance, eye width ratio - 1 (> 0: closer to the camera), translation distance)."""
+    ref, now = np.asarray(ref, float), np.asarray(now, float)
+    return float(np.hypot(*(now[:2] - ref[:2]))), float(now[4] / ref[4] - 1), float(np.hypot(*(now[2:4] - ref[2:4])))
+
+
+def posture_checks(ref, now) -> list:
+    """The lights of the screen shown between two steps: (label, ok, hint). `now` None: no face."""
+    if now is None:
+        return [("Visage", False, "Placez votre visage devant la camera")]
+    p = PROTO
+    dh, dist, dpos = posture_offsets(ref, now)
+    return [("Visage", True, ""),
+            ("Tete", dh <= p["posture_head"], "Regardez droit devant, tete comme au debut"),
+            ("Distance", abs(dist) <= p["posture_dist"], "Reculez un peu" if dist > 0 else "Rapprochez-vous"),
+            ("Position", dpos <= p["posture_pos"], "Recentrez-vous comme au debut")]
+
+
 # ---------------------------------------------------------------- head trials
 class HeadGauge:
     """8 sectors around the target: a sector lights when the head's forward axis has moved at least

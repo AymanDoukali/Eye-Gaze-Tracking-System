@@ -14,21 +14,37 @@ class Webcam:
     stamped right after the read with `time.perf_counter()`, the clock of the whole calibration.
     `on_frame(frame, t, idx, driver_ms)`, if set, is called in the thread for EVERY frame (video writer)."""
 
-    def __init__(self, camera_id: int = 0, size: tuple[int, int] = CAMERA_SIZE):
-        self.cap = cv2.VideoCapture(camera_id, cv2.CAP_DSHOW)
+    def __init__(self, camera_id: int = 0, size: tuple[int, int] = CAMERA_SIZE, exposure: float | None = None):
+        self.camera_id = camera_id
+        self.on_frame = None
+        self.n_frames = 0  # keeps counting across `reconfigure`: frame indices stay increasing
+        self._cond = threading.Condition()
+        self._start(size, exposure)
+
+    def _start(self, size, exposure) -> None:
+        """Open the camera with these settings. `exposure` None = the driver's auto exposure, else a manual
+        DirectShow value (log2 of seconds). The driver keeps what was set last, so auto is set explicitly."""
+        self.cap = cv2.VideoCapture(self.camera_id, cv2.CAP_DSHOW)
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
         if not self.cap.isOpened():
-            raise RuntimeError(f"Unable to open camera {camera_id}")
-        self.on_frame = None
+            raise RuntimeError(f"Unable to open camera {self.camera_id}")
+        if exposure is None:
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)  # DirectShow: 0.75 = auto, 0.25 = manual
+        else:
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
         self.error: str | None = None
-        self.n_frames = 0
-        self._cond = threading.Condition()
         self._latest = None  # (frame, t, idx, driver_ms)
         self._stop = False
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+
+    def reconfigure(self, size, exposure: float | None = None) -> None:
+        """Same camera, other resolution / exposure (reopened: DirectShow does not change size on a live stream)."""
+        self.release()
+        self._start(size, exposure)
 
     def _run(self) -> None:
         while not self._stop:

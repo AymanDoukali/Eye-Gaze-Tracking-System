@@ -18,6 +18,7 @@ from screeninfo import get_monitors
 
 from gazetrack import GazeModel, GazeTracker
 from gazetrack.camera import Webcam
+from gazetrack.camera_tune import tune
 from gazetrack.config import (
     CAMERA_HFOV_DEG,
     CAMERA_OFFSET_MM,
@@ -147,7 +148,28 @@ def last_session_value(folder, screen, key):
     return None
 
 
-def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm):
+def tune_camera(cam, tracker, screen):
+    """Start of every calibration: try the camera settings (size, exposure) and keep the best. The screen says what is
+    going on (the window must keep pumping events, or Windows calls it unresponsive)."""
+    def show(lines):
+        canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
+        text(canvas, lines)
+        cv2.imshow(WIN, canvas)
+        cv2.waitKey(1)
+
+    def progress(i, n, label):
+        show(["Reglage de la camera", f"{i + 1}/{n} : {label}", "", "Restez face a l'ecran"])
+
+    best, results = tune(cam, lambda image, t: (tracker.observe(image, t), cv2.waitKey(1)), progress)
+    if best:
+        label = f"{best['size'][0]}x{best['size'][1]}, exposition {'auto' if best['exposure'] is None else best['exposure']}"
+        show(["Camera reglee", f"{label} : {best['proc_fps']:.0f} i/s traitees", "" if best["proc_fps"] >= 24 else "Cadence faible : plus de lumiere aiderait"])
+        cv2.waitKey(1500)
+    print(f"camera: {best} ({len(results)} reglages essayes)")
+    return {"chosen": best, "tried": results}
+
+
+def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm, tuning=None):
     """One calibration session. Returns the fitted model, or None if the user quit."""
     folder.mkdir(parents=True, exist_ok=True)
     check_disk(folder)
@@ -158,7 +180,8 @@ def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm):
     history = load_history(screen, folder) if USE_HISTORY else None  # the new session is not on disk yet
     rect = cv2.getWindowImageRect(WIN)
     rec = SessionRecorder(npz, screen, {**fingerprint(cam, screen, cam_fps, rect), "mode": "quick" if quick else "complete",
-                                        "monitor_mm": mon_mm, "user": folder.name if folder != DATA_DIR else ""})
+                                        "monitor_mm": mon_mm, "user": folder.name if folder != DATA_DIR else "",
+                                        "camera_tuning": tuning})
     runner = Runner(screen, rec, quick, history, seed=int(time.time()) % 100000,
                     rho=last_session_value(folder, screen, "rho") if quick else None,
                     cm_per_px=mon_mm[0] / 10 / screen[0] if mon_mm[0] else None)
@@ -245,9 +268,10 @@ def main():
             need_calibration = not args.load
             while True:
                 if need_calibration:
+                    tuning = tune_camera(cam, tracker, screen)
                     cam_fps = cam.measure_fps()
                     quick = not args.full and last_session_value(folder, screen, "status") is not None
-                    model, action = calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm)
+                    model, action = calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm, tuning)
                     if model is None:
                         break
                     tracker.model = model

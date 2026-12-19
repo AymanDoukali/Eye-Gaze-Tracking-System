@@ -14,6 +14,8 @@ mlflow:
 camera:
   size: [1280, 720]
   min_fps: 20                         # below this a warning is shown; never blocking
+  offset_mm: [0, 0]                   # camera centre relative to the screen's top centre (x right, y up): unused today, kept with each session
+  hfov_deg: 70                        # horizontal field of view of the webcam (data sheet): distance and angles
 
 # MediaPipe FaceMesh landmark indices (478 points with iris).
 # "right" = the subject's right eye, which appears on the left of the image.

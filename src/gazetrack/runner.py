@@ -14,7 +14,16 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from gazetrack.config import BLINK_RHO, LAG_PRIOR_S, MIN_CAMERA_FPS, MODEL_KIND, PROTO
+from gazetrack.config import (
+    BLINK_RHO,
+    CAMERA_HFOV_DEG,
+    CAMERA_SIZE,
+    LAG_PRIOR_S,
+    MIN_CAMERA_FPS,
+    MODEL_KIND,
+    PROTO,
+    WARN_PCT,
+)
 from gazetrack.features import EXTRA_NAMES
 from gazetrack.protocol import (
     EYE,
@@ -84,9 +93,10 @@ def readiness(frame: Frame, fps: float) -> list:
 
 class Runner:
     def __init__(self, screen, rec: SessionRecorder, quick: bool = False, history=None, seed: int = 0,
-                 rho: float | None = None, kind: str = MODEL_KIND):
+                 rho: float | None = None, kind: str = MODEL_KIND, cm_per_px: float | None = None):
         self.screen, self.rec, self.quick, self.history, self.seed, self.kind = tuple(screen), rec, quick, history, seed, kind
         self.rho = BLINK_RHO if rho is None else rho
+        self.cm_per_px = cm_per_px
         self.sigma = np.full(6, 0.01)
         self.centre_vec = None
         self.fast: FastModel | None = None
@@ -445,6 +455,27 @@ class Runner:
         drift = float(np.median(drifts)) if drifts else float("nan")
         self.rec.save(drift_sigma0=drift, drift_alert=bool(drift > PROTO["drift_alert_sigma"]), drift_values=drifts)
 
+    def _notes(self, report) -> list:
+        """What the user reads at the end: the error in physical units, and why to redo if it is wrong."""
+        m, line = self.rec.meta, f"Erreur mediane {report.median_px:.0f} px ({report.median_pct:.1f} % de la diagonale)"
+        if self.cm_per_px:
+            cm = report.median_px * self.cm_per_px
+            w_eye = float(np.nanmedian(self.rec.as_session()["frm_feat"][:, 10:12]))  # px in the camera image
+            dist = 3.0 * (CAMERA_SIZE[0] / 2 / np.tan(np.radians(CAMERA_HFOV_DEG) / 2)) / w_eye  # cm, eye ~3 cm wide
+            line += f" = {cm:.1f} cm, ~{np.degrees(np.arctan2(cm, dist)):.1f} deg"
+        notes = [line]
+        if report.median_pct > WARN_PCT:
+            notes.append("Precision faible : R pour refaire")
+        if m.get("drift_alert"):
+            notes.append("La posture a change pendant la calibration")
+        if m.get("blink_margin_warning"):
+            notes.append("Clignements peu distincts : lumiere ou camera ?")
+        if m.get("pursuit", {}).get("pursuit_lost_frac", 0) > 0.3:
+            notes.append("Poursuite : le regard a souvent quitte le point")
+        if m.get("failed_targets"):
+            notes.append(f"{len(m['failed_targets'])} points non valides (ignores)")
+        return notes if len(notes) > 1 else [*notes, "Calibration correcte"]
+
     # ---- end: fit and report
     def _finish(self):
         yield View("card", title="Calcul du modele...", step=4, progress=1.0)
@@ -453,9 +484,9 @@ class Runner:
                 "cv_error_px": model.cv_error_px, "n_history": model.n_history}
         self.status = "complet"
         self.rec.save(**meta)
-        self.result = {"model": model, "report": report, "rows": rows, "meta": self.rec.meta}
+        self.result = {"model": model, "report": report, "rows": rows, "meta": self.rec.meta, "notes": self._notes(report)}
         while True:
-            frame = yield View("final", title=str(report), lines=("Espace : demarrer   R : refaire   Echap : quitter",), step=4,
+            frame = yield View("final", title="Calibration terminee", lines=("Espace : demarrer   R : refaire   Echap : quitter",), step=4,
                                progress=1.0)
             if frame.key == KEY_SPACE:
                 self.result["action"] = "start"

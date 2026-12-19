@@ -1,10 +1,14 @@
 """Full-screen demo: calibrate, then show a live gaze dot. Run: uv run python demo/app.py
 
-Calibration modes: `--mode continuous` (default: follow a moving dot, then 5 fixation points that
-measure the error) or `--mode points` (25 fixation points, the original protocol).
+One command. A profile without earlier session (or `--full`) gets the complete calibration (~3.5 min),
+otherwise the quick one (~1.5 min). `--user NAME` keeps one person's sessions and model in data/NAME/.
+Every session is saved raw: schema-3 `.npz` + the video of all captured frames (see gazetrack/session.py).
 """
 import argparse
 import ctypes
+import glob
+import hashlib
+import subprocess
 import time
 from datetime import datetime
 
@@ -12,212 +16,178 @@ import cv2
 import numpy as np
 from screeninfo import get_monitors
 
-from gazetrack import CalibrationSession, ContinuousCalibration, GazeModel, GazeTracker
+from gazetrack import GazeModel, GazeTracker
 from gazetrack.camera import Webcam
 from gazetrack.config import (
+    CAMERA_HFOV_DEG,
+    CAMERA_OFFSET_MM,
+    CONFIG_PATH,
     DATA_DIR,
-    FRAMES,
-    MAX_RETRIES,
-    MIN_CAMERA_FPS,
     MLFLOW_EXPERIMENT,
     MLFLOW_URI,
-    MODEL_KIND,
-    POINT_TIMEOUT_S,
-    SETTLE_S,
+    MODEL_TASK_PATH,
     USE_HISTORY,
-    VALIDATION_SETTLE_S,
-    WARN_PCT,
     WINDOW_NAME,
 )
 from gazetrack.history import load_history
+from gazetrack.recording import VideoRecorder, check_disk
+from gazetrack.runner import Frame, Runner
+from gazetrack.session import SessionRecorder, is_schema3, load_session3
 
-DATA, WIN = DATA_DIR, WINDOW_NAME
+WIN = WINDOW_NAME
+GREY = 118
+EAR_CM = 3.0  # corner-to-corner width of an eye, to estimate the distance from the camera
 
 
-def text(canvas, lines, y0=None, color=(255, 255, 255)):
+def text(canvas, lines, y0=None, color=(255, 255, 255), scale=0.9, step=45):
     h, w = canvas.shape[:2]
-    y = y0 if y0 is not None else h // 2 - 20 * len(lines)
+    y = y0 if y0 is not None else h // 2 - step // 2 * len(lines)
     for line in lines:
-        size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)[0]
-        cv2.putText(canvas, line, ((w - size[0]) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, color, 2)
-        y += 45
+        size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0]
+        cv2.putText(canvas, line, ((w - size[0]) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2)
+        y += step
 
 
-def wait_key(screen, lines, keys):
-    canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
-    text(canvas, lines)
-    cv2.imshow(WIN, canvas)
-    while True:
-        k = cv2.waitKey(50) & 0xFF
-        if k == 27:
-            return None
-        if k in keys:
-            return k
+def target(canvas, xy, ring=0.0, cue=False):
+    """Bull's-eye + cross (easier to hold than a plain dot), a ring that fills while the window is recorded."""
+    x, y = int(xy[0]), int(xy[1])
+    col = (255, 120, 0) if cue else (0, 0, 0)
+    cv2.circle(canvas, (x, y), 24, col, -1)
+    cv2.circle(canvas, (x, y), 24, (255, 255, 255), 2)
+    cv2.circle(canvas, (x, y), 9, (255, 255, 255), -1)
+    cv2.circle(canvas, (x, y), 3, col, -1)
+    if ring > 0:
+        cv2.ellipse(canvas, (x, y), (38, 38), -90, 0, 360 * ring, (0, 200, 0), 6)
 
 
-def check_camera(cam, screen, free_head, mode="points"):
-    """Measure the camera's real frame rate and show it with the instructions.
-    Returns the fps, or None on Esc. A low rate only warns: Space still starts, `r` measures again."""
-    pose = ("Bougez la tete naturellement, comme en lisant." if free_head
-            else "Tete droite, bougez seulement les yeux.")
-    while True:
-        wait = np.zeros((screen[1], screen[0], 3), np.uint8)
-        text(wait, ["Mesure de la camera..."])
-        cv2.imshow(WIN, wait)
-        cv2.waitKey(1)
-        fps = cam.measure_fps()
-        task = ("Suivez le point des yeux, sans le quitter." if mode == "continuous"
-                else "Regardez chaque point jusqu'a ce qu'il disparaisse.")
-        lines = ["Calibration", pose, task, f"Camera : {fps:.0f} images/s"]
-        keys = {32}
-        if fps < MIN_CAMERA_FPS:
-            lines += [f"Cadence basse (< {MIN_CAMERA_FPS}) : la precision sera degradee.",
-                      "Une autre application utilise peut-etre la camera, ou la lumiere est faible.",
-                      "r : mesurer a nouveau"]
-            keys.add(ord("r"))
-        key = wait_key(screen, [*lines, "Espace : commencer"], keys)
-        if key is None:
-            return None
-        if key == 32:
-            return fps
-
-
-def capture_point(cam, tracker, screen, target, progress, settle=SETTLE_S):
-    """Show one target. Returns (valid frames for the model, every frame seen, no-face count),
-    or None on Esc. Frames before `settle` seconds are not valid. Stops after FRAMES valid frames
-    or POINT_TIMEOUT_S."""
+def draw(view, screen, preview, result=None):
     w, h = screen
-    frames, raw, no_face, start = [], [], 0, time.monotonic()
-    while True:
-        feats = tracker.observe(cam.read())  # keep the landmarker running during the settle time
-        elapsed = time.monotonic() - start
-        if feats is None:
-            no_face += 1
-        else:
-            raw.append([elapsed, *feats.vector, *feats.extra])
-        canvas = np.zeros((h, w, 3), np.uint8)
-        radius = int(30 - 22 * min(elapsed / settle, 1))  # shrinking dot = "look here"
-        cv2.circle(canvas, (int(target[0]), int(target[1])), radius, (0, 255, 255), -1)
-        text(canvas, [progress], y0=40)
-        cv2.imshow(WIN, canvas)
-        if cv2.waitKey(1) & 0xFF == 27:
-            return None
-        if elapsed > settle and feats is not None and not feats.blinking:
-            frames.append(feats.vector)
-        if len(frames) >= FRAMES or elapsed > POINT_TIMEOUT_S:
-            return np.array(frames), np.array(raw), no_face
+    canvas = np.full((h, w, 3), GREY, np.uint8)
+    if view.kind in ("target", "gauge"):
+        if view.gauge is not None:  # 8 sectors around the target, lit when the head went that way
+            x, y = int(view.target[0]), int(view.target[1])
+            for k, lit in enumerate(view.gauge):
+                cv2.ellipse(canvas, (x, y), (70, 70), 0, k * 45 + 3, k * 45 + 42, (0, 200, 0) if lit else (90, 90, 90), 8)
+        target(canvas, view.target, view.ring, view.cue)
+        text(canvas, view.lines, y0=50, scale=0.8)
+    elif view.kind in ("prep", "pause") and preview is not None:
+        ph, pw = preview.shape[:2]
+        pw2, ph2 = 640, int(640 * ph / pw)
+        x0, y0 = (w - pw2) // 2, 60
+        canvas[y0:y0 + ph2, x0:x0 + pw2] = cv2.resize(preview, (pw2, ph2))
+        cv2.ellipse(canvas, (w // 2, y0 + ph2 // 2), (pw2 // 5, ph2 // 3), 0, 0, 360, (255, 255, 255), 2)  # guide oval
+        text(canvas, [view.title], y0=y0 + ph2 + 50)
+        for i, (label, ok, hint) in enumerate(view.checks):
+            text(canvas, [f"{label} : {'OK' if ok else hint}"], y0=y0 + ph2 + 105 + 38 * i, scale=0.7,
+                 color=(0, 220, 0) if ok else (0, 120, 255), step=38)
+        text(canvas, view.lines, y0=y0 + ph2 + 105 + 38 * len(view.checks) + 20, scale=0.7)
+    elif view.kind == "final" and result and "rows" in result:
+        text(canvas, [view.title], y0=70)
+        map_w = int(w * 0.5)
+        map_h = int(map_w * h / w)
+        x0, y0 = (w - map_w) // 2, 120
+        cv2.rectangle(canvas, (x0, y0), (x0 + map_w, y0 + map_h), (200, 200, 200), 2)
+        for tx, ty, err in result["rows"]:  # validation points: the circle is the error
+            c = (int(x0 + tx / w * map_w), int(y0 + ty / h * map_h))
+            cv2.circle(canvas, c, max(3, int(err / w * map_w)), (0, 200, 0) if err < 0.08 * np.hypot(w, h) else (0, 0, 255), 2)
+            cv2.circle(canvas, c, 3, (0, 0, 0), -1)
+        text(canvas, [*result.get("notes", []), *view.lines], y0=y0 + map_h + 50, scale=0.75, step=40)
+    else:
+        text(canvas, [view.title, "", *view.lines])
+    if view.kind in ("target", "gauge", "card") and view.progress:
+        cv2.rectangle(canvas, (0, h - 8), (int(w * view.progress), h), (0, 200, 0), -1)
+    cv2.imshow(WIN, canvas)
 
 
-def log_to_mlflow(raw_path, params, metrics):
-    """Record the calibration in MLflow (dev dependency: skipped if missing, never breaks the demo)."""
+def fingerprint(cam, screen, cam_fps, window_rect):
+    def git(*a):
+        try:
+            return subprocess.run(["git", *a], check=False, capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:  # noqa: BLE001 - not a git checkout
+            return ""
+
+    versions = {}
+    for mod in ("cv2", "mediapipe", "numpy", "sklearn"):
+        versions[mod] = getattr(__import__(mod), "__version__", "")
+    return {"git_commit": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain")),
+            "config_yaml": CONFIG_PATH.read_text(encoding="utf-8"), "versions": versions,
+            "mediapipe_model_md5": hashlib.md5(MODEL_TASK_PATH.read_bytes()).hexdigest() if MODEL_TASK_PATH.exists() else "",
+            "camera": cam.properties(), "camera_fps_measured": cam_fps, "camera_offset_mm": list(CAMERA_OFFSET_MM),
+            "camera_hfov_deg": CAMERA_HFOV_DEG, "screen_size": list(screen), "window_rect": list(window_rect),
+            "window_matches_screen": list(window_rect[2:]) == list(screen), "started": datetime.now().isoformat(timespec="seconds")}
+
+
+def log_to_mlflow(path, params, metrics):
+    """MLflow run for the session (dev dependency: skipped if missing). The npz only, never the video."""
     try:
         import mlflow
 
         mlflow.set_tracking_uri(MLFLOW_URI)
         mlflow.set_experiment(MLFLOW_EXPERIMENT)
-        with mlflow.start_run(run_name=raw_path.stem.removeprefix("calibration-") + "/demo",
-                              tags={"source": "demo"}):
+        with mlflow.start_run(run_name=path.stem.removeprefix("calibration-") + "/demo", tags={"source": "demo"}):
             mlflow.log_params(params)
             mlflow.log_metrics(metrics)
-            mlflow.log_artifact(str(raw_path))  # raw samples: re-usable by scripts/experiments.py
+            mlflow.log_artifact(str(path))
     except Exception as exc:  # noqa: BLE001 - tracking is optional
         print(f"MLflow logging skipped: {exc}")
 
 
-def val_metrics(report, model, cam_fps):
-    return {"val_median_px": report.median_px, "val_p90_px": report.p90_px,
-            "val_median_pct": report.median_pct, "val_p90_pct": report.p90_pct,
-            "cv_error_px": model.cv_error_px, "cam_fps": cam_fps}
+def last_session_value(folder, screen, key):
+    """`key` of the meta of the latest complete session of this profile on this screen, or None."""
+    for path in sorted(glob.glob(str(folder / "calibration-*.npz")), reverse=True):
+        if is_schema3(path):
+            meta = load_session3(path)["meta"]
+            if meta.get("status") == "complet" and list(meta["screen_size"]) == list(screen) and key in meta:
+                return meta[key]
+    return None
 
 
-def finish(model, report, raw_path, screen, extra_lines):
-    """Persist the model and show the result. Returns the key pressed (Space or r), None on Esc."""
-    DATA.mkdir(exist_ok=True)
-    model.save(DATA / "model.joblib")
-    advice = ["Precision faible: 'r' pour recalibrer"] if report.median_pct > WARN_PCT else []
-    return wait_key(screen, [str(report), *extra_lines, *advice, "Espace: demarrer   r: recalibrer"],
-                    {32, ord("r")})
-
-
-def calibrate_points(cam, tracker, screen, posture="still", cam_fps=float("nan")):
-    """Returns the fitted model, or None if the user aborted."""
-    session = CalibrationSession(screen)
-    for i, target in enumerate(session.targets):
-        for _ in range(MAX_RETRIES):
-            captured = capture_point(cam, tracker, screen, target, f"{i + 1}/{len(session.targets)}")
-            if captured is None:
-                return None
-            frames, raw, no_face = captured
-            if len(frames) and session.add_point(frames, raw, no_face):
-                break
-        else:
-            wait_key(screen, ["Visage non detecte ou regard instable.", "Verifiez l'eclairage. Echap."], {27})
-            return None
-    model, report = session.fit()
-    DATA.mkdir(exist_ok=True)
+def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm):
+    """One calibration session. Returns the fitted model, or None if the user quit."""
+    folder.mkdir(parents=True, exist_ok=True)
+    check_disk(folder)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    raw_path = DATA / f"calibration-{stamp}.npz"
-    session.save_raw(raw_path, posture=posture, settle_s=SETTLE_S, frames_per_point=FRAMES,
-                     cam_fps=cam_fps)
-    log_to_mlflow(raw_path, {"mode": "points", "screen": f"{screen[0]}x{screen[1]}", "posture": posture,
-                             "n_train": len(session.X_train), "n_val": len(session.X_val),
-                             "alpha": model.alpha}, val_metrics(report, model, cam_fps))
-    print(report, f"| alpha={model.alpha} cv={model.cv_error_px:.0f}px")
-    key = finish(model, report, raw_path, screen, [])
-    return None if key is None else (model if key == 32 else calibrate_points(cam, tracker, screen, posture, cam_fps))
-
-
-def calibrate_continuous(cam, tracker, screen, posture="free", cam_fps=float("nan")):
-    """Follow a moving dot for DURATION_S, then look at 5 fixation points that measure the error.
-    Returns the fitted model, or None if the user aborted."""
-    w, h = screen
-    session = ContinuousCalibration(screen)
-    start = time.monotonic()
-    while (t := time.monotonic() - start) < session.duration_s:
-        feats = tracker.observe(cam.read())
-        if feats is None:
-            session.no_face += 1
-        else:
-            session.add_frame(t, feats)
-        canvas = np.zeros((h, w, 3), np.uint8)
-        x, y = session.path.target_at(t)
-        cv2.circle(canvas, (int(x), int(y)), 22, (0, 255, 255), -1)
-        text(canvas, [f"Suivez le point   {session.duration_s - t:.0f} s"], y0=40)
-        cv2.imshow(WIN, canvas)
-        if cv2.waitKey(1) & 0xFF == 27:
-            return None
-    for i, target in enumerate(session.val_targets):
-        for _ in range(MAX_RETRIES):
-            captured = capture_point(cam, tracker, screen, target, f"Verification {i + 1}/{len(session.val_targets)}",
-                                     settle=VALIDATION_SETTLE_S)
-            if captured is None:
-                return None
-            if len(captured[0]) and session.add_validation(captured[0]):
-                break
-        else:
-            wait_key(screen, ["Visage non detecte ou regard instable.", "Verifiez l'eclairage. Echap."], {27})
-            return None
-    history = load_history(screen) if USE_HISTORY else None  # earlier sessions; the new one is not saved yet
-    model, report, info = session.fit(MODEL_KIND, history)
-    DATA.mkdir(exist_ok=True)
-    raw_path = DATA / f"calibration-{datetime.now().strftime('%Y%m%d-%H%M%S')}.npz"
-    session.save_raw(raw_path, posture=posture, cam_fps=cam_fps)
-    lag_ms = info["lag_s"] * 1000
-    a, b, _ = model.ellipse()
-    inside = int(model.inside_ellipse(model.predict(np.array(session.X_val)) - session.val_targets).sum())
-    log_to_mlflow(raw_path, {"mode": "continuous", "screen": f"{w}x{h}", "posture": posture, "model": model.kind,
-                             "n_frames": info["n_frames"], "n_history": model.n_history, "alpha": model.alpha,
-                             "lag_ms": lag_ms},
-                  {**val_metrics(report, model, cam_fps), "ellipse_a_px": a, "ellipse_b_px": b,
-                   "val_inside_ellipse": inside})
-    print(report, f"| model={model.kind} lag={lag_ms:.0f}ms blocks-cv={model.cv_error_px:.0f}px "
-                  f"frames={info['n_frames']}+{model.n_history} history | ellipse {a:.0f}x{b:.0f}px, "
-                  f"{inside}/{len(session.X_val)} validation points inside")
-    key = finish(model, report, raw_path, screen,
-                 [(f"Retard : {lag_ms:.0f} ms   Erreur par blocs : {model.cv_error_px:.0f} px   "
-                  f"Historique : {model.n_history} frames"),
-                  f"Zone a 90 % : ellipse {a:.0f} x {b:.0f} px   {inside}/{len(session.X_val)} points de verification dedans"])
-    return None if key is None else (model if key == 32 else calibrate_continuous(cam, tracker, screen, posture, cam_fps))
+    npz = folder / f"calibration-{stamp}.npz"
+    props = cam.properties()
+    video = VideoRecorder(npz.with_suffix(".avi"), (int(props["frame_width"]), int(props["frame_height"])))
+    history = load_history(screen, folder) if USE_HISTORY else None  # the new session is not on disk yet
+    rect = cv2.getWindowImageRect(WIN)
+    rec = SessionRecorder(npz, screen, {**fingerprint(cam, screen, cam_fps, rect), "mode": "quick" if quick else "complete",
+                                        "monitor_mm": mon_mm, "user": folder.name if folder != DATA_DIR else ""})
+    runner = Runner(screen, rec, quick, history, seed=int(time.time()) % 100000,
+                    rho=last_session_value(folder, screen, "rho") if quick else None,
+                    cm_per_px=mon_mm[0] / 10 / screen[0] if mon_mm[0] else None)
+    run = runner.run()
+    cam.on_frame = video.put  # every captured frame goes to the video, whatever the processing speed
+    last_idx, key, preview = -1, None, None
+    try:
+        view = next(run)
+        while True:
+            draw(view, screen, preview, runner.result)
+            k = cv2.waitKey(1) & 0xFF
+            key = None if k == 255 else k
+            image, t, idx, _ = cam.read_timed(last_idx)
+            last_idx, preview = idx, image
+            feats = tracker.observe(image, t)
+            small = image[::8, ::8]
+            view = run.send(Frame(t, idx, feats, key, float(small.mean())))
+    except StopIteration:
+        pass
+    finally:
+        cam.on_frame = None
+        run.close()
+        rec.cap = video.close()
+        rec.save(video_frames_dropped=video.dropped, video_file=npz.with_suffix(".avi").name)
+    res = runner.result
+    if not res or "model" not in res:
+        return None, "quit"
+    model, rep = res["model"], res["report"]
+    log_to_mlflow(npz, {"mode": rec.meta["mode"], "screen": f"{screen[0]}x{screen[1]}", "model": model.kind,
+                        "n_history": model.n_history, "rho": rec.meta.get("rho", "")},
+                  {"val_median_px": rep.median_px, "val_p90_px": rep.p90_px, "cv_error_px": model.cv_error_px,
+                   "cam_fps": cam_fps, "drift_sigma0": rec.meta.get("drift_sigma0", float("nan"))})
+    print(f"{rep} | model={model.kind} cv={model.cv_error_px:.0f}px history={model.n_history} frames")
+    return model, res["action"]
 
 
 def live(cam, tracker, screen):
@@ -248,34 +218,36 @@ def live(cam, tracker, screen):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--load", nargs="?", const=str(DATA / "model.joblib"),
-                        help="skip calibration and load a saved model")
-    parser.add_argument("--free-head", action="store_true",
-                        help="calibrate while moving the head naturally (recorded as posture=free)")
-    parser.add_argument("--mode", choices=["continuous", "points"], default="continuous",
-                        help="calibration protocol (default: continuous)")
+    parser.add_argument("--user", default="", help="profile: sessions and model go to data/NAME/ (default: data/)")
+    parser.add_argument("--full", action="store_true", help="complete calibration even if the profile has history")
+    parser.add_argument("--load", action="store_true", help="skip calibration, load the profile's model.joblib")
     args = parser.parse_args()
-    calibrate = calibrate_continuous if args.mode == "continuous" else calibrate_points
-    posture = "free" if args.free_head else "still"
+    folder = DATA_DIR / args.user if args.user else DATA_DIR
 
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # window pixels == screen pixels
     mon = get_monitors()[0]
     screen = (mon.width, mon.height)
+    mon_mm = [mon.width_mm, mon.height_mm]
 
     cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
     cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
-    tracker = GazeTracker(screen, GazeModel.load(args.load) if args.load else None)
+    ctypes.windll.user32.ShowCursor(False)  # a cursor on screen attracts the gaze
+    model_path = folder / "model.joblib"
+    tracker = GazeTracker(screen, GazeModel.load(model_path) if args.load else None)
     try:
         with Webcam() as cam:
-            need_calibration = args.load is None
+            need_calibration = not args.load
             while True:
                 if need_calibration:
-                    cam_fps = check_camera(cam, screen, args.free_head, args.mode)
-                    if cam_fps is None:
+                    cam_fps = cam.measure_fps()
+                    quick = not args.full and last_session_value(folder, screen, "status") is not None
+                    model, action = calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm)
+                    if model is None:
                         break
-                    tracker.model = calibrate(cam, tracker, screen, posture, cam_fps)
-                    if tracker.model is None:
-                        break
+                    tracker.model = model
+                    model.save(model_path)
+                    if action == "redo":
+                        continue
                 if not live(cam, tracker, screen):
                     break
                 need_calibration = True  # 'r' pressed

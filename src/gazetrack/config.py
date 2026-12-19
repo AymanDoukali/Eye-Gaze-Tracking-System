@@ -24,6 +24,8 @@ MLFLOW_EXPERIMENT = _c["mlflow"]["experiment"]
 
 CAMERA_SIZE = _tuple(_c["camera"]["size"])
 MIN_CAMERA_FPS = _c["camera"]["min_fps"]
+CAMERA_OFFSET_MM = _tuple(_c["camera"]["offset_mm"])
+CAMERA_HFOV_DEG = _c["camera"]["hfov_deg"]
 
 EYE_CORNERS = {k: _tuple(v) for k, v in _c["landmarks"]["eye_corners"].items()}
 IRIS_CENTER = dict(_c["landmarks"]["iris_center"])

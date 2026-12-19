@@ -1,0 +1,107 @@
+"""The whole protocol against a simulated user: no camera, no window, virtual time."""
+from collections import deque
+from types import SimpleNamespace
+
+import numpy as np
+
+from gazetrack.runner import Frame, Runner
+from gazetrack.session import SessionRecorder, labelled_frames, load_session3
+
+SCREEN = (1920, 1080)
+DT = 1 / 30
+
+
+class SimUser:
+    """Looks at the target 0.25 s after it moves (0.12 s behind it during the pursuit), moves the head when
+    the gauge is shown, blinks every few seconds and when the dot turns blue. Features are a linear
+    function of the gaze (iris) and head, plus noise, like the real ones."""
+
+    def __init__(self, seed=0, face_lost_at=None):
+        self.rng = np.random.default_rng(seed)
+        self.g = np.array(SCREEN, float) / 2
+        self.seen, self.target, self.t, self.idx = deque(maxlen=60), None, 100.0, 0
+        self.blink_until, self.next_blink, self.offset = -1.0, 103.0, np.zeros(2)
+        self.face_lost_at = face_lost_at
+        self.head = np.zeros(2)
+
+    def _gaze(self, view):
+        if view.target is not None:
+            if self.target is None or np.hypot(*(np.array(view.target) - self.target)) > 1:
+                self.offset = self.rng.normal(scale=35, size=2)
+            self.target = np.array(view.target, float)
+        self.seen.append((self.t, self.target))
+        lag = 0.12 if view.step == 3 else 0.25
+        past = [p for tt, p in self.seen if tt <= self.t - lag and p is not None]
+        goal = (past[-1] if past else self.g) + (0 if view.step == 3 else self.offset)
+        self.g = self.g + (goal - self.g) * (0.5 if view.step == 3 else 0.7)  # a saccade takes ~3 frames
+        return self.g
+
+    def frame(self, view) -> Frame:
+        self.t += DT
+        self.idx += 1
+        key = 32 if view.kind in ("card", "prep", "final") and self.idx % 3 == 0 else None
+        g = self._gaze(view)
+        if view.kind == "gauge":
+            a = 2 * np.pi * (self.t % 3.0) / 3.0
+            self.head = 0.12 * np.array([np.cos(a), np.sin(a)])
+        else:
+            self.head = self.rng.normal(scale=0.003, size=2)
+        if view.cue and self.blink_until < self.t - 1:
+            self.blink_until = self.t + 0.25
+        if self.t > self.next_blink:
+            self.blink_until, self.next_blink = self.t + 0.17, self.t + self.rng.uniform(2.5, 6)
+        blink = self.t < self.blink_until
+        if self.face_lost_at and self.face_lost_at <= self.t < self.face_lost_at + 1.5:
+            return Frame(self.t, self.idx, None, key)
+        gx, gy = g[0] / SCREEN[0] - 0.5, g[1] / SCREEN[1] - 0.5
+        n = self.rng.normal(scale=0.0015, size=4)
+        u, v = 0.067 * gx - 0.05 * self.head[0], 0.05 * gy - 0.04 * self.head[1]
+        vec = np.array([u + n[0], v + n[1], u + n[2], v + n[3], *self.head])
+        ear = (0.30 - 0.07 * (gy + 0.5)) * (0.12 if blink else 1.0) + self.rng.normal(scale=0.004)
+        if blink:
+            vec[:4] += self.rng.normal(scale=0.01, size=4)  # the iris landmarks are garbage while the lid moves
+        extra = np.array([0, 0, 0, 40, 45, 45, ear])
+        raw = SimpleNamespace(points=np.zeros((478, 3)), pose=np.eye(4), blendshapes=None)
+        return Frame(self.t, self.idx, SimpleNamespace(vector=vec, extra=extra, ear=ear, raw=raw), key, 120.0)
+
+
+def _drive(tmp_path, quick, user):
+    rec = SessionRecorder(tmp_path / "calibration-sim.npz", SCREEN)
+    runner = Runner(SCREEN, rec, quick=quick, kind="ridge")
+    run = runner.run()
+    view, kinds = next(run), set()
+    t0 = user.t
+    while True:
+        kinds.add(view.kind)
+        try:
+            view = run.send(user.frame(view))
+        except StopIteration:
+            break
+    return runner, user.t - t0, kinds
+
+
+def test_quick_session_with_a_simulated_user(tmp_path):
+    runner, seconds, kinds = _drive(tmp_path, True, SimUser(0, face_lost_at=130.0))
+    assert runner.result["action"] == "start" and "pause" in kinds  # the lost face paused the session, then it went on
+    assert 30 < seconds < 170  # the simulated user reads each card in 0.1 s
+    s = load_session3(tmp_path / "calibration-sim.npz")
+    assert s["meta"]["status"] == "complet" and s["meta"]["val_median_px"] < 300
+    ok = [(k, st) for k, st in zip(s["trial_kind"], s["trial_status"], strict=True) if k in ("fixation", "validation") and st == "ok"]
+    assert len(ok) >= 11  # most of the 13 targets accepted
+    lf = labelled_frames(s)
+    assert lf["usable"].sum() > 300 and np.isfinite(lf["Y"][lf["usable"]]).all()
+    assert "evt_name" in s and "face_lost" in list(s["evt_name"])
+
+
+def test_escape_leaves_a_readable_incomplete_file(tmp_path):
+    rec = SessionRecorder(tmp_path / "calibration-esc.npz", SCREEN)
+    run = Runner(SCREEN, rec, quick=True).run()
+    user, view = SimUser(1), next(run)
+    for _ in range(40):
+        view = run.send(user.frame(view))
+    try:
+        run.send(Frame(user.t + DT, 99, None, 27))
+    except StopIteration:
+        pass
+    s = load_session3(tmp_path / "calibration-esc.npz")
+    assert s["meta"]["status"] == "incomplet" and len(s["frm_t"]) == 40  # Esc itself is not a frame

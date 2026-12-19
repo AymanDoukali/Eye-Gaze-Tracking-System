@@ -96,11 +96,15 @@ class TrialQueue:
         self._q = deque(plan)
         self.failed: list[Target] = []
 
-    def __bool__(self):
-        return bool(self._q)
+    def __len__(self):
+        return len(self._q)
 
     def next(self) -> Target:
         return self._q.popleft()
+
+    @property
+    def anchors_left(self) -> bool:
+        return any(t.anchor for t in self._q)
 
     def report(self, target: Target, ok: bool) -> None:
         if ok:
@@ -203,7 +207,7 @@ class FixationGate:
             prev = self._frames[-2] if len(self._frames) > 1 else None
             moved = (not face) or prev is None or not prev[3] or np.sqrt(
                 np.mean(((fr[1][EYE] - prev[1][EYE]) / self.sigma[EYE]) ** 2)) > 2.5  # pure noise gives ~1.4
-            if moved:
+            if moved or t - self._t0 < 0.35:  # no landing before a human reaction time (nothing seen to wait for)
                 self._still0 = None
             elif self._still0 is None:
                 self._still0 = prev[0]
@@ -216,18 +220,27 @@ class FixationGate:
             return self._decide(final=t - self._t_win0 >= 2 * p["window_s"])
         return None
 
-    def start(self, t: float, median_disp: float | None = None, plausible=None) -> None:
+    @property
+    def progress(self) -> float:
+        """0..1 filling of the ring: how much of the window is recorded."""
+        if self._phase != "window" or not self._frames:
+            return 0.0
+        return min(1.0, (self._frames[-1][0] - self._t_win0) / PROTO["window_s"])
+
+    def start(self, t: float, median_disp: float | None = None, plausible=None, need_move: bool = True) -> None:
         """The target has just appeared. `median_disp`: median dispersion (sigma0) of the fixations already
-        accepted at this height. `plausible(vec) -> (within R, distance px)`: fast model, None before it exists."""
+        accepted at this height. `need_move=False`: the eye is already near (no jump to detect). `plausible(vec) -> (within R, distance px)`: fast model, None before it exists."""
         before = [f[1][EYE] for f in self._past if f[3] and t - 0.4 <= f[0] <= t]
         self._base = np.median(before, axis=0) if len(before) >= 3 else None
-        self._t0, self._phase, self._frames = t, "move", []
+        self._t0, self._phase, self._frames = t, "move" if need_move else "land", []
         self._median_disp, self._plausible = median_disp, plausible
-        self._t_move = self._t_win0 = None
+        self._t_move = None if need_move else t  # no jump to see (first target, retry of an unsteady one)
+        self._still0 = None
+        self._t_win0 = None
 
     def _end(self, ok, reasons, **kw) -> GateResult:
         self._phase = "idle"
-        self._past.clear()
+        self._past = deque(self._frames[-60:], maxlen=60)  # the next target's "before" is this fixation
         return GateResult(ok, reasons, self._t_move, self._t_win0, **kw)
 
     def _decide(self, final: bool) -> GateResult | None:
@@ -257,6 +270,15 @@ class FixationGate:
             if not near:
                 reasons.append("implausible")
         return self._end(not reasons, reasons, vec=med, dispersion=disp, err_px=err, **kw)
+
+
+def calibrate_rho(pos_ratios, neg_ratios) -> tuple[float, float]:
+    """Blink threshold of this person: EAR/open-eye-EAR of the requested blinks (positives) against the
+    5th percentile of the same ratio on fixations of the bottom row (negatives: open eyes looking down).
+    rho sits 65 % of the way from the positives to the negatives (spontaneous blinks are shallower than
+    requested ones), clamped to 0.35-0.65. Returns (rho, margin); a margin under 0.25 is a warning."""
+    pos, neg = float(np.median(pos_ratios)), float(np.percentile(neg_ratios, 5))
+    return float(np.clip(pos + 0.65 * (neg - pos), 0.35, 0.65)), neg - pos
 
 
 # ---------------------------------------------------------------- head trials

@@ -16,9 +16,10 @@ from pathlib import Path
 
 import numpy as np
 
-from gazetrack.calibration import glitch_mask
-from gazetrack.config import LAG_PRIOR_S
+from gazetrack.calibration import ErrorReport, glitch_mask
+from gazetrack.config import BLINK_RHO, LAG_PRIOR_S, MODEL_KIND, PURGE_S
 from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES, blink_mask
+from gazetrack.model import GazeModel
 
 SCHEMA = 3
 TRIAL_NUM = ("id", "step", "tx", "ty", "attempt", "t_appear", "t_move", "t_win0", "t_win1")
@@ -42,12 +43,13 @@ class SessionRecorder:
 
     def add_frame(self, t: float, idx: int, feats) -> None:
         """`feats`: tracker.observe() result, None if no face."""
-        if feats is None or feats.raw is None:
+        if feats is None:
             self._frm.append((t, idx, 0, None, None, None, None, None))
             return
         f = feats.raw
+        nan = np.nan
         self._frm.append((t, idx, 1, f.points.astype(np.float32), f.pose.astype(np.float32),
-                          f.blendshapes if f.blendshapes is not None else np.full(52, np.nan, np.float32),
+                          f.blendshapes if f.blendshapes is not None else np.full(52, nan, np.float32),
                           feats.vector, feats.extra))
 
     def add_stim(self, t: float, step: int, trial: int, x: float, y: float) -> None:
@@ -83,6 +85,12 @@ class SessionRecorder:
         for k in TRIAL_STR:
             a[f"trial_{k}"] = np.array([str(r.get(k, "")) for r in self._trials], str)
         return a
+
+    def as_session(self) -> dict:
+        """The session as `load_session3` would return it, without going through the file."""
+        s = self._arrays()
+        s.update(meta=dict(self.meta), S=np.array(self.meta["screen_size"], float), name=self.path.stem.removeprefix("calibration-"))
+        return s
 
     def save(self, status: str | None = None, **meta) -> None:
         self.meta.update(meta)
@@ -135,7 +143,46 @@ def labelled_frames(s: dict, lag_s: float = LAG_PRIOR_S) -> dict:
     usable = ok & face
     if face.sum() > 6:  # blink and glitch rules need the series of the frames that have a face
         sub = np.flatnonzero(face)
-        clean = ~blink_mask(t[sub], F[sub, _EAR]) & glitch_mask(F[sub, :_NF])
+        clean = ~blink_mask(t[sub], F[sub, _EAR], s["meta"].get("rho", BLINK_RHO)) & glitch_mask(F[sub, :_NF])
         usable[sub] &= clean
     return {"t": t, "X": F[:, :_NF], "extra": F[:, _NF:], "Y": Y, "kind": kind, "trial": trial, "split": split,
             "usable": usable}
+
+
+def grouped_folds(group, t, k: int = 8, purge_s: float = PURGE_S, seed: int = 0) -> list:
+    """k blocked CV folds whose test sets hold whole groups (a trial, or a block of the pursuit); frames
+    of the training side within `purge_s` of a test frame are dropped (near-duplicates in time)."""
+    ids = np.unique(group)
+    order = np.random.default_rng(seed).permutation(len(ids))
+    folds = []
+    for f in range(min(k, len(ids))):
+        test = np.flatnonzero(np.isin(group, ids[order[f::k]]))
+        tt = np.sort(t[test])
+        j = np.clip(np.searchsorted(tt, t), 1, len(tt) - 1)
+        gap = np.minimum(np.abs(t - tt[j - 1]), np.abs(t - tt[j]))
+        folds.append((np.flatnonzero((gap >= purge_s) & ~np.isin(np.arange(len(t)), test)), test))
+    return folds
+
+
+def fit_session(s: dict, kind: str = MODEL_KIND, history=None, block_s: float = 8.0):
+    """Model fitted on the train frames of a session (+ earlier sessions) and its error on the validation
+    trials, which the model never saw. Returns (model, ErrorReport, per-trial rows (x, y, error px))."""
+    lf, S = labelled_frames(s), s["S"]
+    train, val = lf["usable"] & (lf["split"] == "train"), lf["usable"] & (lf["split"] == "val")
+    t = lf["t"][train]
+    group = lf["trial"][train].copy()
+    pur = lf["kind"][train] == "pursuit"
+    if pur.any():  # one long trial: cut it into time blocks
+        group[pur] = 100000 + ((t[pur] - t[pur].min()) // block_s).astype(int)
+    model = GazeModel(tuple(int(v) for v in S), kind).fit(
+        lf["X"][train], lf["Y"][train], folds=grouped_folds(group, t), history=history, ear=lf["extra"][train][:, -1])
+    rows = []
+    for i in np.unique(lf["trial"][val]):
+        m = val & (lf["trial"] == i)
+        xy = lf["Y"][m][0]
+        rows.append((*xy, float(np.hypot(*(np.median(model.predict(lf["X"][m]), axis=0) - xy)))))
+    err = np.array([r[2] for r in rows]) if rows else np.array([np.nan])
+    diag = float(np.hypot(*S))
+    rep = ErrorReport(float(np.median(err)), float(np.percentile(err, 90)), 100 * float(np.median(err)) / diag,
+                      100 * float(np.percentile(err, 90)) / diag, len(rows))
+    return model, rep, rows

@@ -3,7 +3,7 @@
 Estimate **approximately where you look on screen** with a plain webcam (Windows, single screen).
 
 Pipeline: MediaPipe Face Landmarker (478 landmarks incl. iris + head pose) → per-eye iris position
-in the eye's own frame + head pose → small MLP (ridge in `--mode points`) calibrated on your own gaze and on the earlier sessions
+in the eye's own frame + head pose → small MLP calibrated on your own gaze and on the earlier sessions
 recorded on the same screen → One Euro smoothing. The live dot comes with an ellipse holding 90 % of
 the model's errors: the zone you are looking at, not a pixel.
 
@@ -27,16 +27,26 @@ Every tunable (camera, blink detection, filter, calibration protocols, demo, rep
 ## Demo
 
 ```
-uv run python demo/app.py                 # continuous calibration (follow a moving dot, 90 s), then live tracking
-uv run python demo/app.py --free-head     # same, tagging the session as natural head movement
-uv run python demo/app.py --mode points   # original protocol: 25 fixed points, ~1 min
-uv run python demo/app.py --load          # reuse data/model.joblib, skip calibration
-uv run python scripts/report.py           # numeric report on the last recorded calibration
+uv run python demo/app.py                 # calibration, then live tracking
+uv run python demo/app.py --user ALICE    # one profile per person: data/ALICE/ (sessions, model)
+uv run python demo/app.py --full          # complete calibration even if the profile has history
+uv run python demo/app.py --load          # reuse the profile's model.joblib, skip calibration
+uv run python scripts/report.py           # collection-quality report on the last recorded session
+uv run python scripts/export_dataset.py   # CSV of every frame / validation point
 ```
 
-Sit ~50 cm from the screen, head upright, in front of a light source (not behind you). In `--mode points`, move only
-your eyes; in continuous mode just follow the dot, then look at the 5 fixation points. Keys: `Space` continue, `r` recalibrate, `Esc` quit.
-Each calibration saves its raw samples to `data/calibration-*.npz` for offline tuning.
+The first session of a profile is the **complete** calibration (~3.5 min), the following ones the **quick** one (~1.5 min).
+Steps: 0 preparation (preview + five lights: face, distance, centring, light, frame rate; 2.5 s on the centre for the noise floor;
+5 requested blinks), 1 fixations (25 points + 8 never-learned validation points, each accepted automatically only when the
+eye really landed, stayed still and is where the fast model expects it), 2 head moves with the eyes held on a point,
+3 pursuit (random point-to-point sweeps), 4 drift check. A face lost for 0.5 s pauses the session. Keys: `Space` continue,
+`L` visual correction (none / glasses / lenses), `Esc` quit (the session is saved as incomplete), `r` recalibrate in live mode.
+Sit ~50 cm from the screen, in front of a light source (not behind you).
+
+Each session writes `calibration-<stamp>.npz` (schema 3, see `gazetrack/session.py`) and `calibration-<stamp>.avi`, the
+full-frame video of every captured frame: landmarks, features and labels can be recomputed. Labels are never stored, they come
+from `labelled_frames(session)`; blinks are masked offline with `features.blink_mask` (two-sided: a lasting step down of the
+gaze is not a blink). Old sessions (schema 1-2) stay readable by the report and the history.
 
 ## Library
 
@@ -49,21 +59,23 @@ with Webcam() as cam:
     est = tracker.estimate(cam.read())   # GazeEstimate(x, y, blinking) or None (no face)
 ```
 
-To calibrate from your own UI: `CalibrationSession` (targets, per-point `add_point(frames)` with
-`tracker.observe(frame).vector` frames, then `fit()` → model + `ErrorReport`). See `demo/app.py`.
+To calibrate from your own UI: `runner.Runner(screen, SessionRecorder(path, screen)).run()` is a generator, send it
+`Frame(t, idx, tracker.observe(image, t), key)` and draw each `View` it yields; at the end `runner.result["model"]`
+is fitted. It needs no camera or window, so it is tested with a simulated user. See `demo/app.py`.
 
 ## Layout
 
 ```
-src/gazetrack/   camera, landmarks, features, filters, model, calibration, tracker
+src/gazetrack/   camera, recording, landmarks, features, filters, model, tracker,
+                 protocol (plan, fixation gate, checks), runner (session generator), session (schema 3, labels)
 demo/app.py      full-screen calibration + live dot
 tests/           pytest on synthetic data (no webcam needed)
 ```
 
 ## Experiments (MLflow)
 
-Every calibration made in the demo is logged (parameters, validation error on the 5 unseen
-points, raw samples as artifact). Feature sets / hyper-parameters can be compared offline on all
+Every calibration made in the demo is logged (parameters, validation error on the unseen
+points, the `.npz` as artifact, never the video). Feature sets / hyper-parameters can be compared offline on all
 recorded sessions, one run per (session, variant):
 
 ```

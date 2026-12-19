@@ -22,6 +22,7 @@ from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES, blink_mask
 from gazetrack.model import GazeModel
 
 SCHEMA = 3
+SWEEP_KINDS = ("pursuit", "head_pointing", "free_gaze")  # trials where the target moves: labelled lag_s behind it
 TRIAL_NUM = ("id", "step", "tx", "ty", "attempt", "t_appear", "t_move", "t_win0", "t_win1")
 TRIAL_STR = ("kind", "split", "status", "reasons")  # kind: fixation|head|pursuit|drift|prep; split: train|val
 _NF, _NE = len(FEATURE_NAMES), len(EXTRA_NAMES)
@@ -127,7 +128,7 @@ def labelled_frames(s: dict, lag_s: float = LAG_PRIOR_S) -> dict:
     t, F = s["frm_t"], s["frm_feat"]
     n = len(t)
     trial = np.full(n, -1)
-    kind, split = np.full(n, "", "<U12"), np.full(n, "", "<U5")
+    kind, split = np.full(n, "", "<U16"), np.full(n, "", "<U8")
     ok = np.zeros(n, bool)
     st = s["stim"]
     Y = np.full((n, 2), np.nan)
@@ -135,7 +136,7 @@ def labelled_frames(s: dict, lag_s: float = LAG_PRIOR_S) -> dict:
         inside = (t >= s["trial_t_win0"][i]) & (t <= s["trial_t_win1"][i])
         trial[inside], kind[inside], split[inside] = i, s["trial_kind"][i], s["trial_split"][i]
         ok[inside] = s["trial_status"][i] == "ok"
-        shift = lag_s if s["trial_kind"][i] == "pursuit" else 0.0
+        shift = lag_s if s["trial_kind"][i] in SWEEP_KINDS else 0.0
         if len(st) and inside.any():
             Y[inside, 0] = np.interp(t[inside] - shift, st[:, 0], st[:, 3])
             Y[inside, 1] = np.interp(t[inside] - shift, st[:, 0], st[:, 4])
@@ -164,14 +165,17 @@ def grouped_folds(group, t, k: int = 8, purge_s: float = PURGE_S, seed: int = 0)
     return folds
 
 
-def drift_error_px(s: dict, model: GazeModel) -> float:
-    """Median error (px) of the final model on the drift trials at the end of the session: the same targets
-    as the validation, seen again minutes later. Far above the validation error = the posture changed."""
+def split_error_px(s: dict, model: GazeModel, split: str):
+    """Error of the final model on the trials of one `split` ("drift": the validation targets seen again at the
+    end, far above the validation error = the posture changed; "val_free": validation with the head free).
+    Returns (median px, rows (x, y, error px) per trial)."""
     lf = labelled_frames(s)
-    ids = [i for i in np.unique(lf["trial"]) if i >= 0 and s["trial_kind"][i] == "drift" and (lf["trial"] == i)[lf["usable"]].any()]
-    err = [np.hypot(*(np.median(model.predict(lf["X"][m]), axis=0) - lf["Y"][m][0]))
-           for m in ((lf["trial"] == i) & lf["usable"] for i in ids)]
-    return float(np.median(err)) if err else float("nan")
+    rows = []
+    for i in np.unique(lf["trial"]):
+        m = (lf["trial"] == i) & lf["usable"] & (lf["split"] == split)
+        if i >= 0 and m.any():
+            rows.append((*lf["Y"][m][0], float(np.hypot(*(np.median(model.predict(lf["X"][m]), axis=0) - lf["Y"][m][0])))))
+    return (float(np.median([r[2] for r in rows])) if rows else float("nan")), rows
 
 
 def fit_session(s: dict, kind: str = MODEL_KIND, history=None, block_s: float = 8.0):
@@ -181,9 +185,10 @@ def fit_session(s: dict, kind: str = MODEL_KIND, history=None, block_s: float = 
     train, val = lf["usable"] & (lf["split"] == "train"), lf["usable"] & (lf["split"] == "val")
     t = lf["t"][train]
     group = lf["trial"][train].copy()
-    pur = lf["kind"][train] == "pursuit"
-    if pur.any():  # one long trial: cut it into time blocks
-        group[pur] = 100000 + ((t[pur] - t[pur].min()) // block_s).astype(int)
+    for j, kind_ in enumerate(SWEEP_KINDS):  # each long sweep trial is cut into time blocks
+        pur = lf["kind"][train] == kind_
+        if pur.any():
+            group[pur] = 100000 * (j + 1) + ((t[pur] - t[pur].min()) // block_s).astype(int)
     model = GazeModel(tuple(int(v) for v in S), kind).fit(
         lf["X"][train], lf["Y"][train], folds=grouped_folds(group, t), history=history, ear=lf["extra"][train][:, -1])
     rows = []

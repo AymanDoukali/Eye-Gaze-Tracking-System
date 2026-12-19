@@ -126,6 +126,7 @@ def _session3_report(paths) -> tuple[str, dict]:
             for k in dict.fromkeys(kinds)]
     pur = m.get("pursuit", {})
     lag = pur.get("lag_diag", {})
+    free = m.get("free_head_median_px")
     md = [f"# Session {s['name']} (schema 3, {m.get('status')})", "",
           (f"Mode {m.get('mode')} - {dur:.0f} s - {len(t)} frames traitees ({face.mean():.0%} avec visage) - "
           f"{len(s['cap'])} captees, {int(len(s['cap']) - s['cap'][:, 3].sum()) if len(s['cap']) else 0} non ecrites en video - "
@@ -140,7 +141,12 @@ def _session3_report(paths) -> tuple[str, dict]:
           f"- seuil de clignement rho = {m.get('rho', float('nan')):.2f}, marge {m.get('rho_margin', float('nan')):.2f}",
           (f"- poursuite : {pur.get('pursuit_lost_frac', float('nan')):.0%} de frames perdues ; retard mesure "
            f"{lag.get('lag_s', float('nan')) * 1000:.0f} ms (dispersion entre blocs {lag.get('iqr_s', float('nan')) * 1000:.0f} ms, "
-           "diagnostic seulement : les etiquettes utilisent le retard de reference)"), ""]
+           "diagnostic seulement : les etiquettes utilisent le retard de reference)"),
+          (f"- tete libre : erreur {free:.0f} px sur {m.get('free_head_n', 0)} points ; pointage au nez : "
+           f"{m.get('head_pointing', {}).get('lost_frac', float('nan')):.0%} frames hors du point, "
+           f"{m.get('head_pointing', {}).get('iris_moved_frac', float('nan')):.0%} avec les yeux bouges ; naturel : "
+           f"{m.get('free_gaze', {}).get('lost_frac', float('nan')):.0%} hors du point" if free is not None else
+           "- tete libre : non mesuree"), ""]
     cover = []
     for p in paths:
         q = load_session3(p)["meta"]

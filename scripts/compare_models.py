@@ -50,7 +50,7 @@ from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from gazetrack.config import BLOCKS, DATA_DIR, MLFLOW_EXPERIMENT, MLFLOW_URI, PURGE_S
 from gazetrack.report import _cont_data, load_session
-from gazetrack.session import is_schema3, labelled_frames, load_session3
+from gazetrack.session import SWEEP_KINDS, is_schema3, labelled_frames, load_session3
 
 Q50, Q90 = -2 * np.log(0.5), -2 * np.log(0.1)  # chi-square(2 dof) quantiles of the 50 % / 90 % ellipses
 
@@ -157,8 +157,10 @@ def load_all():
             lf = labelled_frames(s)
             tr, va = lf["usable"] & (lf["split"] == "train"), lf["usable"] & (lf["split"] == "val")
             tt, g = lf["t"][tr], lf["trial"][tr].copy()
-            pur = lf["kind"][tr] == "pursuit"
-            g[pur] = 100000 + ((tt[pur] - tt[pur].min()) // 8).astype(int) if pur.any() else 0
+            for j, kind_ in enumerate(SWEEP_KINDS):
+                pur = lf["kind"][tr] == kind_
+                if pur.any():
+                    g[pur] = 100000 * (j + 1) + ((tt[pur] - tt[pur].min()) // 8).astype(int)
             X.append(lf["X"][tr]), Y.append(lf["Y"][tr]), t.append(tt), grp.append(g)
             ids = np.unique(lf["trial"][va])
             fix[k] = (np.array([np.median(lf["X"][va & (lf["trial"] == i)], axis=0) for i in ids]),

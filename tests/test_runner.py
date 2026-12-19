@@ -44,6 +44,9 @@ class SimUser:
         if view.kind == "gauge":
             a = 2 * np.pi * (self.t % 3.0) / 3.0
             self.head = 0.12 * np.array([np.cos(a), np.sin(a)])
+        elif view.block in ("head_pointing", "free_gaze"):  # the head follows the dot: all of it (iris stays put) or half
+            share = 1.0 if view.block == "head_pointing" else 0.5
+            self.head = share * np.array([1.34 * (g[0] / SCREEN[0] - 0.5), 1.25 * (g[1] / SCREEN[1] - 0.5)]) + self.rng.normal(scale=0.003, size=2)
         else:
             self.head = self.rng.normal(scale=0.003, size=2)
         if view.cue and self.blink_until < self.t - 1:
@@ -125,3 +128,38 @@ def test_pursuit_where_every_frame_is_far_from_the_dot_does_not_crash(tmp_path):
     runner, _, _ = _drive(tmp_path, True, user)
     assert runner.result["meta"]["pursuit"]["pursuit_lost_frac"] > 0.8
     assert "Poursuite : le regard a souvent quitte le point" in runner.result["notes"]
+
+
+def test_nose_pointing_where_the_head_does_not_move_is_not_used(tmp_path):
+    user = SimUser(6)
+    orig = user.frame
+
+    def frame(view):  # the user ignores the instruction: eyes follow the dot, head stays still
+        if view.block == "head_pointing":
+            view.block = ""
+        return orig(view)
+
+    user.frame = frame
+    _, _, _ = _drive(tmp_path, True, user)
+    s = load_session3(tmp_path / "calibration-sim.npz")
+    i = list(s["trial_kind"]).index("head_pointing")
+    assert s["trial_status"][i] == "suspect" and "head_not_moved" in s["trial_reasons"][i]
+    assert not (labelled_frames(s)["usable"] & (labelled_frames(s)["kind"] == "head_pointing")).any()
+
+
+def test_the_fast_models_never_see_the_history(tmp_path):
+    def r_px(history, name):
+        rec = SessionRecorder(tmp_path / name, SCREEN)
+        runner = Runner(SCREEN, rec, quick=True, kind="ridge", history=history)
+        run, user = runner.run(), SimUser(7)
+        view = next(run)
+        try:
+            while True:
+                view = run.send(user.frame(view))
+        except StopIteration:
+            pass
+        return rec.meta["fast_r_px"], rec.meta["fast2_r_px"]
+
+    rng = np.random.default_rng(0)
+    junk = (rng.normal(size=(500, 6)), rng.uniform(0, 1000, size=(500, 2)))  # nothing like this session
+    assert r_px(None, "calibration-a.npz") == r_px(junk, "calibration-b.npz")

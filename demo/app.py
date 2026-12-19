@@ -91,6 +91,11 @@ def draw(view, screen, preview, result=None):
             c = (int(x0 + tx / w * map_w), int(y0 + ty / h * map_h))
             cv2.circle(canvas, c, max(3, int(err / w * map_w)), (0, 200, 0) if err < 0.08 * np.hypot(w, h) else (0, 0, 255), 2)
             cv2.circle(canvas, c, 3, (0, 0, 0), -1)
+        for tx, ty, err in result.get("rows_free", []):  # head-free validation points: a square
+            c = (int(x0 + tx / w * map_w), int(y0 + ty / h * map_h))
+            r = max(3, int(err / w * map_w))
+            cv2.rectangle(canvas, (c[0] - r, c[1] - r), (c[0] + r, c[1] + r), (0, 200, 0) if err < 0.1 * np.hypot(w, h) else (0, 0, 255), 2)
+            cv2.circle(canvas, c, 3, (0, 0, 0), -1)
         text(canvas, [*result.get("notes", []), *view.lines], y0=y0 + map_h + 50, scale=0.75, step=40)
     else:
         text(canvas, [view.title, "", *view.lines])

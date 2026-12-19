@@ -107,6 +107,13 @@ protocol:
   sweep_min_px: 350
   sweep_speeds: [200, 300, 380]       # px/s, mean speed of a sweep
   sweep_rest_s: 0.25
+  pointing_s: 20                      # head free, iris fixed in the eye: aim the dot with the nose (slow sweeps)
+  pointing_quick_s: 8
+  pointing_speeds: [120, 160, 200]    # px/s: the head is slower than the eye
+  pointing_rest_s: 0.5
+  iris_fixed_ratio: 0.5               # iris std in a 4 s chunk over its std in the pursuit: above this the eyes moved, chunk dropped
+  free_s: 25                          # head free, iris free: follow the dot naturally
+  free_quick_s: 8
   drift_alert_ratio: 2.0              # drift alert: median error on the drift trials > this x the validation error (13 sigma0 of iris shift = 80-240 px was normal)
 
 demo:

@@ -117,43 +117,49 @@ class TrialQueue:
 
 
 # ---------------------------------------------------------------- fast model
-def _axis_features(V: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Iris only. With the head still during the anchors its features are pure noise to a ridge, and when the
-    posture then changes (head trials, pursuit) they extrapolate wildly: on a real session the median
-    pursuit error was 1378 px with them, 316 px without."""
+def _axis_features(V: np.ndarray, head: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Iris only by default. With the head still during the anchors its features are pure noise to a ridge, and
+    when the posture then changes (head trials, pursuit) they extrapolate wildly: on a real session the median
+    pursuit error was 1378 px with them, 316 px without. `head=True` once head trials exist (FastModel v2)."""
     V = np.atleast_2d(V)
-    return ((V[:, 0] + V[:, 2]) / 2)[:, None], ((V[:, 1] + V[:, 3]) / 2)[:, None]
+    u, v = ((V[:, 0] + V[:, 2]) / 2)[:, None], ((V[:, 1] + V[:, 3]) / 2)[:, None]
+    return (np.c_[u, V[:, 4]], np.c_[v, V[:, 5]]) if head else (u, v)
 
 
 class FastModel:
     """Two ridge models (x <- mean iris u, y <- mean iris v) on one vector per fixation.
-    Built after the 9 anchors, it only decides whether a later fixation is plausible, with radius R."""
+    Built after the 9 anchors, it only decides whether a later fixation is plausible, with radius R.
+    `head=True` (v2): also the head's forward axis, fitted once the head trials made it vary.
+    Fitted ONLY on the current session's data, never on the history of earlier sessions."""
 
-    def __init__(self, screen_size):
+    def __init__(self, screen_size, head: bool = False):
         self.screen_size = np.array(screen_size, float)
+        self.head = head
         self.r_px = np.inf
 
     def _fit(self, V, Y):
-        fx, fy = _axis_features(V)
+        fx, fy = _axis_features(V, self.head)
         return build_pipeline(1.0).fit(fx, Y[:, 0]), build_pipeline(1.0).fit(fy, Y[:, 1])
 
-    def fit(self, V, Y) -> FastModel:
-        """V: (n, 6) median feature vector per accepted fixation, Y: (n, 2) targets in px."""
+    def fit(self, V, Y, groups=None) -> FastModel:
+        """V: (n, 6) feature vectors, Y: (n, 2) targets in px. `groups`: one id per row, the residual that sets
+        R is leave-one-group-out (default: one row = one group)."""
         V, Y = np.asarray(V, float), np.asarray(Y, float)
+        groups = np.arange(len(V)) if groups is None else np.asarray(groups)
         self._mx, self._my = self._fit(V, Y)
-        loo = []
-        for i in range(len(V)):
-            keep = np.arange(len(V)) != i
-            mx, my = self._fit(V[keep], Y[keep])
-            fx, fy = _axis_features(V[i])
-            loo.append(np.hypot(mx.predict(fx)[0] - Y[i, 0], my.predict(fy)[0] - Y[i, 1]))
-        self.loo_px = np.array(loo)
+        loo = np.zeros(len(V))
+        for g in np.unique(groups):
+            out = groups == g
+            mx, my = self._fit(V[~out], Y[~out])
+            fx, fy = _axis_features(V[out], self.head)
+            loo[out] = np.hypot(mx.predict(fx) - Y[out, 0], my.predict(fy) - Y[out, 1])
+        self.loo_px = loo
         diag = float(np.hypot(*self.screen_size))
         self.r_px = float(np.clip(PROTO["r_loo_mult"] * np.median(loo), PROTO["r_min_frac"] * diag, PROTO["r_max_frac"] * diag))
         return self
 
     def predict(self, V) -> np.ndarray:
-        fx, fy = _axis_features(V)
+        fx, fy = _axis_features(V, self.head)
         return np.c_[self._mx.predict(fx), self._my.predict(fy)]
 
     def error_px(self, V, target_xy) -> np.ndarray:
@@ -320,8 +326,9 @@ class SweepPath:
     """Random point-to-point sweeps (cosine speed profile, rest at each end): starts and stops are
     sharp, which a slow sinusoid does not give. `target_at(t)` for t seconds since the start."""
 
-    def __init__(self, screen_size, duration_s: float, seed: int = 0):
+    def __init__(self, screen_size, duration_s: float, seed: int = 0, speeds=None, rest_s: float | None = None):
         p, rng = PROTO, np.random.default_rng(seed)
+        speeds, rest_s = p["sweep_speeds"] if speeds is None else speeds, p["sweep_rest_s"] if rest_s is None else rest_s
         w, h = screen_size
         a = np.array([0.1 * w, 0.12 * h])
         segs, t = [(0.0, 1.5, a, a)], 1.5
@@ -330,9 +337,9 @@ class SweepPath:
                 b = np.array([(0.07 + 0.86 * rng.random()) * w, (0.1 + 0.8 * rng.random()) * h])
                 if np.hypot(*(b - a)) >= p["sweep_min_px"]:
                     break
-            d = max(1.0, np.hypot(*(b - a)) / rng.choice(p["sweep_speeds"]))
-            segs += [(t, t + d, a, b), (t + d, t + d + p["sweep_rest_s"], b, b)]
-            t += d + p["sweep_rest_s"]
+            d = max(1.0, np.hypot(*(b - a)) / rng.choice(speeds))
+            segs += [(t, t + d, a, b), (t + d, t + d + rest_s, b, b)]
+            t += d + rest_s
             a = b
         self.t1 = np.array([s[1] for s in segs])
         self.t0 = np.array([s[0] for s in segs])

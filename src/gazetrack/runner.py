@@ -24,7 +24,7 @@ from gazetrack.config import (
     PROTO,
     WARN_PCT,
 )
-from gazetrack.features import EXTRA_NAMES
+from gazetrack.features import EXTRA_NAMES, blink_mask
 from gazetrack.protocol import (
     EYE,
     FastModel,
@@ -39,11 +39,12 @@ from gazetrack.protocol import (
     pursuit_lost,
     session_plan,
 )
-from gazetrack.session import SessionRecorder, drift_error_px, fit_session
+from gazetrack.session import SessionRecorder, fit_session, split_error_px
 
 _EAR = EXTRA_NAMES.index("ear")
 CORRECTIONS = ("aucune", "lunettes", "lentilles")
 KEY_SPACE, KEY_ESC = 32, 27
+FREE_VAL_CELLS = ((0.375, 0.125), (0.875, 0.375), (0.625, 0.875), (0.125, 0.625))  # mid-edge points: not the corners or centre cells of step 1
 
 
 @dataclass
@@ -67,6 +68,7 @@ class View:
     progress: float = 0.0       # 0..1 in the session
     gauge: object = None        # (8,) bool: head sectors reached
     checks: list = field(default_factory=list)  # prep: (label, ok, hint)
+    block: str = ""             # sweep blocks: pursuit | head_pointing | free_gaze (what the user must do)
 
 
 class Abort(Exception):
@@ -109,6 +111,10 @@ class Runner:
         self._pos_ratios: list = []
         self._skip_move: set = set()     # targets whose retry has no jump to look for
         self._val_vec: dict = {}
+        self.fast2: FastModel | None = None  # v2 (iris + head), from this session only, after the head trials
+        self._fix_data: list = []            # (vector, xy) of the accepted train fixations
+        self._head_frames: list = []         # (frames, xy) of the accepted head trials
+        self._iris_std: float | None = None  # std of the iris in the pursuit: reference for "iris fixed"
         self._fps_t: list = []
         self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
@@ -184,7 +190,10 @@ class Runner:
             self.rec.save(rho=self.rho, sigma0=self.sigma.tolist())
             yield from self._heads()
             self.rec.save()
+            self._build_head_model()
             yield from self._pursuit()
+            self.rec.save()
+            yield from self._free_head()
             self.rec.save()
             yield from self._drift()
             return (yield from self._finish())
@@ -267,7 +276,7 @@ class Runner:
         first = True
         while queue:
             tg = queue.next()
-            self._frac = 0.05 + 0.4 * (n_total - len(queue)) / n_total
+            self._frac = 0.05 + 0.3 * (n_total - len(queue)) / n_total
             ok, res = yield from self._fixation(tg, 1, "fixation" if tg.kind == "fixation" else "validation",
                                                 "train" if tg.kind == "fixation" else "val", need_move=not first and tg.id not in self._skip_move)
             first = False
@@ -289,22 +298,25 @@ class Runner:
                     raise SessionFailed("Trop peu de points d'ancrage valides: verifiez la lumiere et la posture")
                 V, Y = zip(*anchors, strict=True)
                 self.fast = FastModel(self.screen).fit(np.array(V), np.array(Y))
+        self._fix_data = anchors  # anchors + every train fixation accepted after them
         self.rec.save(failed_targets=[(t.x, t.y, t.kind) for t in queue.failed], fast_r_px=self.fast.r_px)
         self._set_rho()
 
     def _band(self, y):
         return int(min(2, 3 * y / self.screen[1]))
 
-    def _fixation(self, tg: Target, step: int, kind: str, split: str, need_move: bool = True):
-        """One target until the gate decides. Returns (accepted, GateResult)."""
+    def _fixation(self, tg: Target, step: int, kind: str, split: str, need_move: bool = True, use_v2: bool = False):
+        """One target until the gate decides. Returns (accepted, GateResult). `use_v2`: plausibility with the
+        iris + head model (head free), else the iris-only one."""
+        checker = self.fast2 if use_v2 else self.fast
         while True:
             tid = self._new_trial()
             md = self.band_disp[self._band(tg.y)]
             plaus = None
-            if self.fast is not None:
+            if checker is not None:
                 def plaus(vec, tg=tg):
-                    err = float(self.fast.error_px(vec, (tg.x, tg.y))[0])
-                    return err <= self.fast.r_px, err
+                    err = float(checker.error_px(vec, (tg.x, tg.y))[0])
+                    return err <= checker.r_px, err
             self._paused = False
             started, t_appear = False, None
             while True:
@@ -354,7 +366,7 @@ class Runner:
         spots = [(0.5, 0.5)] if self.quick else [(0.5, 0.5), (0.5, 0.1), (0.5, 0.9), (0.1, 0.5), (0.9, 0.5)]
         yield from self._card(2, "Etape 2 - Tete", ["Gardez les yeux sur le point,", "dessinez un cercle avec le nez."])
         for k, (fx, fy) in enumerate(spots):
-            self._frac = 0.45 + 0.2 * k / len(spots)
+            self._frac = 0.35 + 0.15 * k / len(spots)
             yield from self._head_trial((fx * w, fy * h), gauge=True, max_s=8.0)
         if not self.quick:
             yield from self._card(2, "Etape 2 - Tete", ["Yeux sur le point : penchez-vous a gauche puis a droite."])
@@ -381,7 +393,7 @@ class Runner:
                 g.update(frame.feats.vector)
             if frame.t - t0 >= max_s or (g is not None and g.done and frame.t - t0 > 2.0):
                 break
-        _t, V, _ear, face = self._window(t0 + 0.5, frame.t)
+        tw, V, ew, face = self._window(t0 + 0.5, frame.t)
         reasons = []
         if face.mean() < PROTO["min_valid"]:
             reasons.append("face_missing")
@@ -390,15 +402,66 @@ class Runner:
             reasons.append("head_not_moved")  # no horizontal head motion: nothing to check or learn here
         elif corr > PROTO["head_corr"]:
             reasons.append("eyes_followed_head")
+        if not reasons and gauge:  # frames for the iris + head model: the target is constant, the head varies
+            blinking = np.zeros(len(face), bool)
+            if face.sum() > 6:
+                blinking[face] = blink_mask(tw[face], ew[face], self.rho)
+            self._head_frames.append((V[face & ~blinking][::3], pos))
         self.rec.add_trial(id=tid, step=2, kind="head", split="train", tx=pos[0], ty=pos[1], attempt=1, t_appear=t0,
                            t_win0=t0 + 0.5, t_win1=frame.t, status="ok" if not reasons else "suspect",
                            reasons=",".join(reasons) + (f" corr={corr:.2f}" if not np.isnan(corr) else ""))
 
-    # ---- step 3: pursuit
+    # ---- step 3: pursuit (head still), step 4: head free (iris fixed in the eye, then iris free)
+    def _build_head_model(self):
+        """Fast model v2 (iris + head) from THIS session only: fixation medians + the head trials, where the
+        target is constant and the head varies, so the head's weight is identifiable. R from leave-one-trial-out."""
+        trials = [(f, xy) for f, xy in self._head_frames if len(f) >= 5]
+        if len(self._fix_data) < 5 or not trials:
+            return  # no head variation recorded: the free-head blocks run unverified (meta says so)
+        V = [v for v, _ in self._fix_data] + [f for f, _ in trials]
+        Y = [np.tile(xy, (1, 1)) for _, xy in self._fix_data] + [np.tile(xy, (len(f), 1)) for f, xy in trials]
+        # a trial is cut in 3 chunks so that leaving one out still leaves head data (the quick session has one trial)
+        groups = list(range(len(self._fix_data))) + [1000 + 3 * k + 3 * i // len(f) for k, (f, _) in enumerate(trials) for i in range(len(f))]
+        self.fast2 = FastModel(self.screen, head=True).fit(np.vstack(V), np.vstack(Y), groups)
+        self.rec.save(fast2_r_px=self.fast2.r_px)
+
     def _pursuit(self):
         dur = 15.0 if self.quick else 40.0
-        path = SweepPath(self.screen, dur, self.seed + 1)
-        yield from self._card(3, "Etape 3 - Poursuite", ["Suivez le point des yeux, sans bouger la tete."])
+        info, _ = yield from self._sweeps(3, "pursuit", dur, "Etape 3 - Poursuite", ["Suivez le point des yeux, sans bouger la tete."],
+                                          "Suivez le point des yeux", 1, self.fast, (0.5, 0.75), lag_diag=True)
+        self.rec.save(pursuit=info, pursuit_seed=self.seed + 1)
+
+    def _free_head(self):
+        """Step 4. C: head free, iris fixed in the eye (aim the dot with the nose). D: head free, iris free.
+        Then 4 validation points with the head free, reported apart."""
+        p = PROTO
+        info_c, _ = yield from self._sweeps(4, "head_pointing", p["pointing_quick_s"] if self.quick else p["pointing_s"], "Etape 4 - Tete libre",
+                                ["Gardez les yeux droits devant,", "pointez le point avec le nez."], "Pointez avec le nez, yeux droits", 2,
+                                self.fast2, (0.75, 0.84), speeds=p["pointing_speeds"], rest_s=p["pointing_rest_s"])
+        self.rec.save(head_pointing=info_c, fast2_used=self.fast2 is not None)
+        info, _ = yield from self._sweeps(4, "free_gaze", p["free_quick_s"] if self.quick else p["free_s"], "Etape 4 - Tete libre",
+                                          ["Suivez le point naturellement,", "la tete peut suivre."], "Suivez le point naturellement", 3,
+                                          self.fast2, (0.84, 0.92))
+        self.rec.save(free_gaze=info)
+        if self.quick:
+            return
+        w, h = self.screen
+        yield from self._card(4, "Etape 4 - Tete libre", ["Regardez ces points naturellement,", "la tete peut bouger."])
+        for k, (fx, fy) in enumerate(FREE_VAL_CELLS):
+            tg = Target(fx * w, fy * h, "validation")
+            for attempt in range(1, 4):
+                tg.attempt = attempt
+                ok, _ = yield from self._fixation(tg, 4, "validation", "val_free", need_move=True, use_v2=True)
+                if ok:
+                    break
+        self._frac = 0.95
+
+    def _sweeps(self, step, kind, dur, card, lines, hud, seed_off, checker, span, speeds=None, rest_s=None, lag_diag=False):
+        """A moving dot (random point-to-point sweeps) for `dur` s. Records one trial of `kind` and, after the
+        fact, 'lost' trials where the frames cannot be trusted: pause gaps, frames further than R from the dot
+        (checker model), and for head_pointing the 4 s chunks where the iris moved. Returns (info, None)."""
+        path = SweepPath(self.screen, dur, self.seed + seed_off, speeds, rest_s)
+        yield from self._card(step, card, lines)
         tid, t0, spans = self._new_trial(), None, []
         self._paused = False
         while True:
@@ -406,45 +469,62 @@ class Runner:
                 spans.append(self._pause_span)
                 self._paused = False
             t = 0.0 if t0 is None else self._hist[-1][0] - t0
-            frame = yield from self._show(View("target", tuple(path.target_at(t)[0]), step=3, progress=0.65 + 0.25 * t / dur,
-                                               lines=(f"Suivez le point  {max(dur - t, 0):.0f} s",)))
+            frame = yield from self._show(View("target", tuple(path.target_at(t)[0]), step=step, block=kind,
+                                               progress=span[0] + (span[1] - span[0]) * t / dur,
+                                               lines=(f"{hud}  {max(dur - t, 0):.0f} s",)))
             t0 = frame.t if t0 is None else t0
             if frame.t - t0 >= dur:
                 break
-        t_end = frame.t
-        self.rec.add_trial(id=tid, step=3, kind="pursuit", split="train", attempt=1, t_appear=t0, t_win0=t0 + 1.5, t_win1=t_end,
-                           status="ok")
+        t, V, _ear, face = self._window(t0 + 1.5, frame.t)
+        status, reasons = "ok", ""
+        if kind == "head_pointing" and face.sum() > 30 and V[face][:, 4].std() < PROTO["head_min_std"]:
+            status, reasons = "suspect", "head_not_moved"
+        self.rec.add_trial(id=tid, step=step, kind=kind, split="train", attempt=1, t_appear=t0, t_win0=t0 + 1.5, t_win1=frame.t,
+                           status=status, reasons=reasons)
         for a, b in spans:
-            self.rec.add_trial(id=self._new_trial(), step=3, kind="lost", split="", attempt=1, t_win0=a, t_win1=b + 1.0,
+            self.rec.add_trial(id=self._new_trial(), step=step, kind="lost", split="", attempt=1, t_win0=a, t_win1=b + 1.0,
                                status="lost", reasons="face_lost")
-        t, V, _ear, face = self._window(t0 + 1.5, t_end)
-        info = {}
-        if self.fast is not None and face.sum() > 30:
+        info = {"checked": checker is not None}
+        lost = np.zeros(len(t), bool)
+        if checker is not None and face.sum() > 30:
             pred = np.full((len(t), 2), np.nan)
-            pred[face] = self.fast.predict(V[face])
-            err = np.hypot(*(pred - path.target_at(t - t0 - LAG_PRIOR_S)).T)
-            lost = pursuit_lost(t, err, self.fast.r_px)
-            i = 0
-            while i < len(t):
-                if lost[i]:
-                    j = i
-                    while j < len(t) and lost[j]:
-                        j += 1
-                    self.rec.add_trial(id=self._new_trial(), step=3, kind="lost", split="", attempt=1, t_win0=t[i], t_win1=t[j - 1],
-                                       status="lost", reasons="far_from_dot")
-                    i = j
-                else:
-                    i += 1
-            info["pursuit_lost_frac"] = float(lost.sum() / len(t))
-            if (face & ~lost).sum() > 90:
+            pred[face] = checker.predict(V[face])
+            lost = pursuit_lost(t, np.hypot(*(pred - path.target_at(t - t0 - LAG_PRIOR_S)).T), checker.r_px)
+            self._add_lost(t, lost, step, "far_from_dot")
+            info["lost_frac"] = info["pursuit_lost_frac"] = float(lost.sum() / len(t))
+            if lag_diag and (face & ~lost).sum() > 90:
                 info["lag_diag"] = lag_diagnostic(t, pred, face & ~lost, lambda g: path.target_at(g - t0))
-        self._frac = 0.9
-        self.rec.save(pursuit=info, pursuit_seed=self.seed + 1)
+        uv = np.c_[(V[:, 0] + V[:, 2]) / 2, (V[:, 1] + V[:, 3]) / 2]
+        good = face & ~lost
+        if kind == "pursuit" and good.sum() > 30:
+            self._iris_std = float(np.mean(uv[good].std(axis=0)))
+        if kind == "head_pointing" and self._iris_std and good.sum() > 30:  # did the eyes really stay still?
+            moved = np.zeros(len(t), bool)
+            for c0 in np.arange(t[0], t[-1], 4.0):
+                chunk = good & (t >= c0) & (t < c0 + 4.0)
+                if chunk.sum() > 10 and np.mean(uv[chunk].std(axis=0)) > PROTO["iris_fixed_ratio"] * self._iris_std:
+                    moved |= chunk
+            self._add_lost(t, moved, step, "iris_moved")
+            info["iris_moved_frac"] = float(moved.sum() / max(good.sum(), 1))
+        return info, None
+
+    def _add_lost(self, t, mask, step, reason):
+        i = 0
+        while i < len(t):
+            if mask[i]:
+                j = i
+                while j < len(t) and mask[j]:
+                    j += 1
+                self.rec.add_trial(id=self._new_trial(), step=step, kind="lost", split="", attempt=1, t_win0=t[i], t_win1=t[j - 1],
+                                   status="lost", reasons=reason)
+                i = j
+            else:
+                i += 1
 
     # ---- step 4: drift check
     def _drift(self):
         w, h = self.screen
-        yield from self._card(4, "Etape 4 - Controle", ["Quelques points pour verifier la stabilite."])
+        yield from self._card(5, "Etape 5 - Controle", ["Quelques points pour verifier la stabilite."])
         corners = [t for t in session_plan(self.screen, self.seed, self.quick) if t.kind == "validation"
                    and (t.x < 0.2 * w or t.x > 0.8 * w) and (t.y < 0.2 * h or t.y > 0.8 * h)]
         todo = [(Target(w / 2, h / 2, "validation"), self.centre_vec)]
@@ -454,7 +534,7 @@ class Runner:
         for k, (tg, ref) in enumerate(todo):
             for attempt in range(1, 4):
                 tg.attempt = attempt
-                ok, res = yield from self._fixation(tg, 4, "drift", "drift", need_move=False)
+                ok, res = yield from self._fixation(tg, 5, "drift", "drift", need_move=False)
                 if ok:
                     if ref is not None:
                         drifts.append(float(np.sqrt(np.mean(((res.vec - ref)[EYE] / self.sigma[EYE]) ** 2))))
@@ -472,6 +552,8 @@ class Runner:
             dist = 3.0 * (CAMERA_SIZE[0] / 2 / np.tan(np.radians(CAMERA_HFOV_DEG) / 2)) / w_eye  # cm, eye ~3 cm wide
             line += f" = {cm:.1f} cm, ~{np.degrees(np.arctan2(cm, dist)):.1f} deg"
         notes = [line]
+        if m.get("free_head_n"):
+            notes[0] += f" ; tete libre {m['free_head_median_px']:.0f} px"
         if report.median_pct > WARN_PCT:
             notes.append("Precision faible : R pour refaire")
         if m.get("drift_alert"):
@@ -480,24 +562,29 @@ class Runner:
             notes.append("Clignements peu distincts : lumiere ou camera ?")
         if m.get("pursuit", {}).get("pursuit_lost_frac", 0) > 0.3:
             notes.append("Poursuite : le regard a souvent quitte le point")
+        for key, label in (("head_pointing", "Pointage au nez"), ("free_gaze", "Tete libre")):
+            if m.get(key, {}).get("lost_frac", 0) > 0.3 or m.get(key, {}).get("iris_moved_frac", 0) > 0.3:
+                notes.append(f"{label} : trop de frames ecartees (yeux bouges ou hors du point)")
         if m.get("failed_targets"):
             notes.append(f"{len(m['failed_targets'])} points non valides (ignores)")
         return notes if len(notes) > 1 else [*notes, "Calibration correcte"]
 
     # ---- end: fit and report
     def _finish(self):
-        yield View("card", title="Calcul du modele...", step=4, progress=1.0)
+        yield View("card", title="Calcul du modele...", step=5, progress=1.0)
         s = self.rec.as_session()
         model, report, rows = fit_session(s, self.kind, self.history)
-        drift = drift_error_px(s, model)
+        drift, _ = split_error_px(s, model, "drift")
+        free, rows_free = split_error_px(s, model, "val_free")
         meta = {"val_median_px": report.median_px, "val_p90_px": report.p90_px, "n_val": report.n_points,
-                "cv_error_px": model.cv_error_px, "n_history": model.n_history, "drift_px": drift,
+                "cv_error_px": model.cv_error_px, "n_history": model.n_history, "drift_px": drift, "free_head_median_px": free, "free_head_n": len(rows_free),
                 "drift_alert": bool(drift > PROTO["drift_alert_ratio"] * report.median_px)}
         self.status = "complet"
         self.rec.save(**meta)
-        self.result = {"model": model, "report": report, "rows": rows, "meta": self.rec.meta, "notes": self._notes(report)}
+        self.result = {"model": model, "report": report, "rows": rows, "rows_free": rows_free, "meta": self.rec.meta,
+                       "notes": self._notes(report)}
         while True:
-            frame = yield View("final", title="Calibration terminee", lines=("Espace : demarrer   R : refaire   Echap : quitter",), step=4,
+            frame = yield View("final", title="Calibration terminee", lines=("Espace : demarrer   R : refaire   Echap : quitter",), step=5,
                                progress=1.0)
             if frame.key == KEY_SPACE:
                 self.result["action"] = "start"

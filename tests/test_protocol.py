@@ -174,3 +174,27 @@ def test_head_gauge_and_compensation():
     comp = np.c_[-head[:, 0], -head[:, 1], -head[:, 0], -head[:, 1], head] + rng.normal(scale=0.2, size=(100, 6))
     follow = np.c_[head[:, 0], head[:, 1], head[:, 0], head[:, 1], head]
     assert head_compensation(comp) < -0.5 < head_compensation(follow)
+
+
+def test_head_model_learns_from_still_head_and_compensation_then_predicts_head_pointing():
+    """Fixations (head still) fix the iris weight, head trials (target constant, head moving) the head's: together
+    they predict the case never seen in training, head moving with the iris still. The iris-only model cannot."""
+    rng = np.random.default_rng(0)
+    iris = lambda gx, gy, hx, hy: np.c_[0.067 * gx - 0.05 * hx, 0.05 * gy - 0.04 * hy, 0.067 * gx - 0.05 * hx,
+                                        0.05 * gy - 0.04 * hy, hx, hy]
+    gx, gy = rng.uniform(-0.45, 0.45, 40), rng.uniform(-0.45, 0.45, 40)
+    fix = iris(gx, gy, 0 * gx, 0 * gy)  # head still
+    hx, hy = rng.uniform(-0.3, 0.3, 150), rng.uniform(-0.3, 0.3, 150)
+    head = iris(np.zeros(150), np.zeros(150), hx, hy)  # gaze on the centre, head moving
+    xy = lambda a, b: (np.c_[a, b] + 0.5) * SCREEN
+    V = np.vstack([fix, head])
+    Y = np.vstack([xy(gx, gy), xy(np.zeros(150), np.zeros(150))])
+    groups = list(range(40)) + [1000 + i // 25 for i in range(150)]
+    v2 = FastModel(SCREEN, head=True).fit(V, Y, groups)
+    v1 = FastModel(SCREEN).fit(V, Y, groups)
+    tx, ty = rng.uniform(-0.4, 0.4, 30), rng.uniform(-0.4, 0.4, 30)  # nose pointing: gaze follows the head, iris at rest
+    test = iris(tx, ty, 1.34 * tx, 1.25 * ty)
+    target = xy(tx, ty)
+    err2 = np.hypot(*(v2.predict(test) - target).T)
+    err1 = np.hypot(*(v1.predict(test) - target).T)
+    assert np.median(err2) < 60 and np.median(err1) > 200

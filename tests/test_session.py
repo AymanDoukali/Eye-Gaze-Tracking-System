@@ -59,3 +59,19 @@ def test_history_mixes_schema3_with_nothing_else_in_the_folder(tmp_path):
     X, Y = load_history(SCREEN, tmp_path)
     assert X.shape[1] == 6 and len(X) == len(Y) > 50
     assert load_history((1280, 720), tmp_path) is None  # another screen: not mixed in
+
+
+def test_sweep_kinds_are_labelled_with_the_lag_and_names_are_not_truncated(tmp_path):
+    rng = np.random.default_rng(1)
+    rec = SessionRecorder(tmp_path / "calibration-k.npz", SCREEN)
+    for i in range(120):
+        rec.add_frame(i / 30, i, _feats(rng))
+    rec.add_stim(0.0, 4, 0, 0, 100)
+    rec.add_stim(4.0, 4, 0, 1200, 100)
+    rec.add_trial(id=0, step=4, kind="head_pointing", split="train", t_win0=0.5, t_win1=3.5, status="ok")
+    rec.add_trial(id=1, step=4, kind="validation", split="val_free", tx=900, ty=900, t_win0=3.6, t_win1=3.9, status="ok")
+    rec.save("complet")
+    lf = labelled_frames(load_session3(tmp_path / "calibration-k.npz"), lag_s=0.5)
+    i = np.flatnonzero(lf["trial"] == 0)[10]
+    assert lf["kind"][i] == "head_pointing" and abs(lf["Y"][i, 0] - 1200 * (lf["t"][i] - 0.5) / 4) < 1e-6
+    assert set(lf["split"][lf["trial"] == 1]) == {"val_free"}

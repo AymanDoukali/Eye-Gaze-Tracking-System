@@ -80,6 +80,10 @@ continuous:
   blocks: 8                           # contiguous time blocks for blocked cross-validation
   purge_s: 1.0                        # frames this close to a held-out block are dropped from training
 
+# Schema-3 protocol (gazetrack.session / gazetrack.protocol)
+protocol:
+  lag_prior_s: 0.12                   # pursuit labels: the dot was here 0.12 s ago (the true lag is not measurable with a webcam)
+
 demo:
   window: gazetrack
   settle_s: 0.7                       # time for the eye to reach a target before recording

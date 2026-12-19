@@ -41,6 +41,8 @@ BLINK_FAR_TO_S = _c["blink"]["far_to_s"]
 BLINK_PAD_BEFORE_S = _c["blink"]["pad_before_s"]
 BLINK_PAD_AFTER_S = _c["blink"]["pad_after_s"]
 
+LAG_PRIOR_S = _c["protocol"]["lag_prior_s"]
+
 FILTER_MIN_CUTOFF = _c["filter"]["min_cutoff"]
 FILTER_BETA = _c["filter"]["beta"]
 

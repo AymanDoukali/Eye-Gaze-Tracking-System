@@ -8,6 +8,7 @@ import numpy as np
 from gazetrack.calibration import usable_frames
 from gazetrack.config import DATA_DIR
 from gazetrack.report import load_session
+from gazetrack.session import is_schema3, labelled_frames, load_session3
 
 
 def load_history(screen_size, data_dir=DATA_DIR):
@@ -17,6 +18,12 @@ def load_history(screen_size, data_dir=DATA_DIR):
     ones give the frames the model used (or their aggregated points when no frames were kept)."""
     X, Y = [], []
     for path in sorted(glob.glob(str(data_dir / "calibration-*.npz"))):
+        if is_schema3(path):  # every usable frame of an accepted trial, validation points included
+            s3 = load_session3(path)
+            if np.allclose(s3["S"], screen_size):
+                lf = labelled_frames(s3)
+                X.append(lf["X"][lf["usable"]]), Y.append(lf["Y"][lf["usable"]])
+            continue
         s = load_session(path)
         if not np.allclose(s["S"], screen_size):
             continue

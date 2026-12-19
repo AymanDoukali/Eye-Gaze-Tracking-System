@@ -36,7 +36,8 @@ class Features:
     ear: float          # mean eye aspect ratio, used for blink rejection only
     extra: np.ndarray = field(default_factory=lambda: np.zeros(len(EXTRA_NAMES)))  # see EXTRA_NAMES
 
-    blinking: bool = False  # set by the tracker's BlinkDetector
+    blinking: bool = False  # set by the tracker
+    raw: object = None      # the landmarks.Face this came from, set by the tracker
 
 
 class BlinkDetector:

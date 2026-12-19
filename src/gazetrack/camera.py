@@ -1,3 +1,4 @@
+import threading
 import time
 
 import cv2
@@ -6,7 +7,12 @@ from gazetrack.config import CAMERA_SIZE
 
 
 class Webcam:
-    """Webcam capture (context manager). DirectShow + MJPG: fastest way to get 720p on Windows."""
+    """Webcam capture (context manager). DirectShow + MJPG: fastest way to get 720p on Windows.
+
+    A thread reads the camera as fast as the driver delivers, so slow processing (MediaPipe, drawing)
+    never makes the camera drop to half its rate; consumers get the latest frame. Each frame is
+    stamped right after the read with `time.perf_counter()`, the clock of the whole calibration.
+    `on_frame(frame, t, idx, driver_ms)`, if set, is called in the thread for EVERY frame (video writer)."""
 
     def __init__(self, camera_id: int = 0, size: tuple[int, int] = CAMERA_SIZE):
         self.cap = cv2.VideoCapture(camera_id, cv2.CAP_DSHOW)
@@ -15,25 +21,68 @@ class Webcam:
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
         if not self.cap.isOpened():
             raise RuntimeError(f"Unable to open camera {camera_id}")
+        self.on_frame = None
+        self.error: str | None = None
+        self.n_frames = 0
+        self._cond = threading.Condition()
+        self._latest = None  # (frame, t, idx, driver_ms)
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop:
+            ok, frame = self.cap.read()
+            t = time.perf_counter()
+            if not ok:
+                self.error = "Failed to read a frame from the camera"
+                break
+            item = (cv2.flip(frame, 1), t, self.n_frames, self.cap.get(cv2.CAP_PROP_POS_MSEC))
+            self.n_frames += 1
+            if self.on_frame:
+                self.on_frame(*item)
+            with self._cond:
+                self._latest = item
+                self._cond.notify_all()
+        with self._cond:
+            self._cond.notify_all()  # wake the readers so they see the error
+
+    def read_timed(self, after: int = -1, timeout: float = 2.0):
+        """(frame, t_capture, idx, driver_ms) of the first frame with idx > `after`, mirrored so that
+        moving right on screen = moving right in image. Frames are skipped, never queued."""
+        end = time.perf_counter() + timeout
+        with self._cond:
+            while self._latest is None or self._latest[2] <= after:
+                if self.error:
+                    raise RuntimeError(self.error)
+                left = end - time.perf_counter()
+                if left <= 0:
+                    raise RuntimeError("No frame from the camera")
+                self._cond.wait(left)
+            return self._latest
 
     def read(self):
-        """Return one BGR frame, mirrored so that moving right on screen = moving right in image."""
-        ok, frame = self.cap.read()
-        if not ok:
-            raise RuntimeError("Failed to read a frame from the camera")
-        return cv2.flip(frame, 1)
+        """One new BGR frame."""
+        after = self._latest[2] if self._latest else -1
+        return self.read_timed(after)[0]
+
+    def properties(self) -> dict:
+        """Driver settings worth keeping with a recording (a dim room with auto-exposure drops the rate)."""
+        names = ("FRAME_WIDTH", "FRAME_HEIGHT", "FPS", "EXPOSURE", "GAIN", "AUTO_EXPOSURE", "AUTOFOCUS",
+                 "WB_TEMPERATURE", "AUTO_WB", "BRIGHTNESS", "CONTRAST")
+        return {n.lower(): float(self.cap.get(getattr(cv2, f"CAP_PROP_{n}"))) for n in names}
 
     def measure_fps(self, seconds: float = 1.5) -> float:
         """Frames per second the camera really delivers. Drivers can silently drop to ~7.5 fps
         (e.g. dim light with auto-exposure), which makes calibration slow and noisy."""
-        for _ in range(3):
-            self.cap.read()  # warm-up
-        start, n = time.perf_counter(), 0
-        while time.perf_counter() - start < seconds:
-            n += self.cap.read()[0]
-        return n / (time.perf_counter() - start)
+        time.sleep(0.3)  # warm-up
+        start, n0 = time.perf_counter(), self.n_frames
+        time.sleep(seconds)
+        return (self.n_frames - n0) / (time.perf_counter() - start)
 
     def release(self) -> None:
+        self._stop = True
+        self._thread.join(timeout=2)
         self.cap.release()
 
     def __enter__(self):

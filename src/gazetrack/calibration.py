@@ -243,7 +243,7 @@ def fit_continuous(path: PursuitPath, R: np.ndarray, screen_size, lags=LAGS_S, k
         pred = cross_val_predict(build_pipeline(1.0), X, Y / scale, cv=folds) * scale
         curve[lag] = float(np.linalg.norm(pred - Y, axis=1).mean())
     lag = min(curve, key=curve.get)
-    model = GazeModel(screen_size, kind).fit(X, path.target_at(t - lag), folds=folds, history=history)
+    model = GazeModel(screen_size, kind).fit(X, path.target_at(t - lag), folds=folds, history=history, ear=R[:, _EAR])
     return model, lag, curve
 
 

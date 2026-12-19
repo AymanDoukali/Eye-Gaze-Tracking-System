@@ -11,7 +11,7 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from gazetrack.config import ALPHAS, ELLIPSE_QUANTILE, MLP_ALPHA, MLP_HIDDEN
+from gazetrack.config import ALPHAS, BLINK_RHO, ELLIPSE_QUANTILE, MLP_ALPHA, MLP_HIDDEN
 
 
 def build_pipeline(alpha: float):
@@ -37,6 +37,8 @@ class GazeModel:
     kind = "ridge"  # class defaults: models saved before these attributes existed still load
     cov_px = None
     n_history = 0
+    ear_coef = None  # open-eye EAR ~ a + b*y/H + c*head_pitch, see expected_ear
+    blink_rho = BLINK_RHO
 
     def __init__(self, screen_size: tuple[int, int], kind: str = "ridge"):
         self.screen_size = tuple(screen_size)
@@ -45,11 +47,15 @@ class GazeModel:
         self.alpha = self.cv_error_px = None
 
     def fit(self, X: np.ndarray, Y_px: np.ndarray, groups: np.ndarray | None = None,
-            folds: list | None = None, history: tuple | None = None) -> GazeModel:
+            folds: list | None = None, history: tuple | None = None, ear: np.ndarray | None = None) -> GazeModel:
         """`groups`: one id per sample (leave-one-group-out CV). Or `folds`: explicit
         (train_idx, test_idx) pairs whose test sets partition the samples (blocked CV).
-        `history`: (X, Y_px) of earlier sessions, always added to the training side, never tested on."""
+        `history`: (X, Y_px) of earlier sessions, always added to the training side, never tested on.
+        `ear`: EAR of each sample (blink-free rows only): fits the open-eye EAR the live blink detector expects."""
         scale = np.array(self.screen_size, dtype=float)
+        if ear is not None:
+            A = np.c_[np.ones(len(X)), np.asarray(Y_px, float)[:, 1] / scale[1], np.asarray(X)[:, 5]]
+            self.ear_coef = np.linalg.lstsq(A, np.asarray(ear, float), rcond=None)[0]
         Y = np.asarray(Y_px, dtype=float) / scale
         if folds is None:
             folds = list(LeaveOneGroupOut().split(X, groups=groups))
@@ -90,6 +96,12 @@ class GazeModel:
         scale = np.array(self.screen_size, dtype=float)
         pred = self.pipeline.predict(np.atleast_2d(X)) * scale
         return np.clip(pred, 0, scale - 1)
+
+    def is_blink(self, ear: float, y_px: float, head_pitch: float) -> bool:
+        """EAR under rho x what an open eye shows at this gaze height and head pitch. `y_px` is the last
+        valid estimate: the current frame's own gaze is unusable while the lid moves."""
+        a, b, c = self.ear_coef
+        return ear < self.blink_rho * (a + b * y_px / self.screen_size[1] + c * head_pitch)
 
     def ellipse(self, quantile: float = ELLIPSE_QUANTILE):
         """(semi-major px, semi-minor px, angle of the major axis in degrees) of the zone that holds

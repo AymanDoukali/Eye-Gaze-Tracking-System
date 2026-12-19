@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from gazetrack.config import (
-    BLINK_HOLD_FRAMES,
+    BLINK_PAD_AFTER_S,
     FILTER_BETA,
     FILTER_MIN_CUTOFF,
     MODEL_TASK_PATH,
@@ -37,7 +37,7 @@ class GazeTracker:
         self._landmarker = FaceLandmarker(model_path)
         self._filter = OneEuroFilter(FILTER_MIN_CUTOFF, FILTER_BETA)
         self._blink = BlinkDetector()
-        self._blink_hold = 0
+        self._blink_until = -np.inf  # eyelid still moving until then
         self._last: GazeEstimate | None = None
 
     def observe(self, frame: np.ndarray) -> Features | None:
@@ -46,7 +46,14 @@ class GazeTracker:
         if face is None:
             return None
         feats = extract_features(face.points, face.pose)
-        feats.blinking = self._blink(time.monotonic(), feats.ear)
+        now = time.monotonic()
+        legacy = self._blink(now, feats.ear)  # always fed: it is the fallback until the model knows the open-eye EAR
+        if self.model is not None and self.model.ear_coef is not None and self._last is not None:
+            feats.blinking = self.model.is_blink(feats.ear, self._last.y, feats.vector[5])
+        else:
+            feats.blinking = legacy
+        if feats.blinking:
+            self._blink_until = now + BLINK_PAD_AFTER_S
         return feats
 
     def estimate(self, frame: np.ndarray) -> GazeEstimate | None:
@@ -56,15 +63,8 @@ class GazeTracker:
         feats = self.observe(frame)
         if feats is None:
             return None
-        if feats.blinking:
-            self._blink_hold = BLINK_HOLD_FRAMES
-            blinking = True
-        elif self._blink_hold > 0:  # eyelids still moving right after a blink
-            self._blink_hold -= 1
-            blinking = True
-        else:
-            blinking = False
-        if blinking:
+        if feats.blinking or time.monotonic() < self._blink_until:
+            feats.blinking = True
             return GazeEstimate(self._last.x, self._last.y, True, self._last.ellipse) if self._last else None
         x, y = self._filter(self.model.predict(feats.vector)[0], time.monotonic())
         self._last = GazeEstimate(float(x), float(y), False, self.model.ellipse())

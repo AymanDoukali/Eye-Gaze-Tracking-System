@@ -33,7 +33,6 @@ blink:
   window_s: 3.0                       # seconds of history for the median
   min_samples: 10                     # below this the fixed threshold applies
   fallback_ear: 0.18                  # fixed threshold while history is short
-  hold_frames: 2                      # frames ignored after a blink (eyelid still moving)
   # Offline mask (features.blink_mask): a blink is an event, a dip with open eyes on BOTH sides in time;
   # looking down is a lasting step, so it is not a blink whatever the EAR level.
   rho_default: 0.5                    # blink if EAR < rho x min(median before, median after)

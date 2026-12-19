@@ -50,3 +50,16 @@ def test_mlp_with_history_and_error_ellipse():
     Xt, Yt, _ = _data(seed=1)
     inside = model.inside_ellipse(model.predict(Xt) - Yt).mean()
     assert 0.7 < inside <= 1.0  # the 90 % ellipse holds most unseen points
+
+
+def test_open_eye_ear_follows_gaze_height_and_flags_blinks():
+    rng = np.random.default_rng(0)
+    n = 200
+    Y = np.c_[rng.uniform(0, SCREEN[0], n), rng.uniform(0, SCREEN[1], n)]
+    X = np.c_[rng.normal(size=(n, 5)), np.zeros(n)]  # last column: head pitch
+    ear = 0.32 - 0.08 * Y[:, 1] / SCREEN[1]  # lids lower when looking down
+    model = GazeModel(SCREEN).fit(X, Y, np.arange(n), ear=ear)
+    top, bottom = 50, SCREEN[1] - 50
+    assert not model.is_blink(0.31, top, 0.0) and not model.is_blink(0.25, bottom, 0.0)  # open eyes, any height
+    assert model.is_blink(0.10, top, 0.0) and model.is_blink(0.10, bottom, 0.0)
+    assert GazeModel(SCREEN).ear_coef is None  # models saved before this still load

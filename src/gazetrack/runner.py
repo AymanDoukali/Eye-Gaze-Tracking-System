@@ -114,7 +114,7 @@ class Runner:
         self.fast2: FastModel | None = None  # v2 (iris + head), from this session only, after the head trials
         self._fix_data: list = []            # (vector, xy) of the accepted train fixations
         self._head_frames: list = []         # (frames, xy) of the accepted head trials
-        self._iris_std: float | None = None  # std of the iris in the pursuit: reference for "iris fixed"
+        self._iris_std: float | None = None  # horizontal std of the iris in the pursuit: reference for "iris fixed"
         self._fps_t: list = []
         self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
@@ -305,9 +305,11 @@ class Runner:
     def _band(self, y):
         return int(min(2, 3 * y / self.screen[1]))
 
-    def _fixation(self, tg: Target, step: int, kind: str, split: str, need_move: bool = True, use_v2: bool = False):
+    def _fixation(self, tg: Target, step: int, kind: str, split: str, need_move: bool = True, use_v2: bool = False,
+                  head_free: bool = False):
         """One target until the gate decides. Returns (accepted, GateResult). `use_v2`: plausibility with the
-        iris + head model (head free), else the iris-only one."""
+        iris + head model (head free), else the iris-only one.
+        `head_free`: the gate also reads the head (jump and landing)."""
         checker = self.fast2 if use_v2 else self.fast
         while True:
             tid = self._new_trial()
@@ -326,7 +328,7 @@ class Runner:
                     break
                 f = frame.feats
                 if not started:
-                    self.gate.start(frame.t, float(np.median(md)) if len(md) >= 3 else None, plaus, need_move)
+                    self.gate.start(frame.t, float(np.median(md)) if len(md) >= 3 else None, plaus, need_move, head_free)
                     started, t_appear = True, frame.t
                 res = self.gate.push(frame.t, f.vector if f else None, f.ear if f else np.nan, f is not None)
                 if res:
@@ -451,7 +453,7 @@ class Runner:
             tg = Target(fx * w, fy * h, "validation")
             for attempt in range(1, 4):
                 tg.attempt = attempt
-                ok, _ = yield from self._fixation(tg, 4, "validation", "val_free", need_move=True, use_v2=True)
+                ok, _ = yield from self._fixation(tg, 4, "validation", "val_free", need_move=True, use_v2=True, head_free=True)
                 if ok:
                     break
         self._frac = 0.95
@@ -497,12 +499,12 @@ class Runner:
         uv = np.c_[(V[:, 0] + V[:, 2]) / 2, (V[:, 1] + V[:, 3]) / 2]
         good = face & ~lost
         if kind == "pursuit" and good.sum() > 30:
-            self._iris_std = float(np.mean(uv[good].std(axis=0)))
+            self._iris_std = float(uv[good, 0].std())  # horizontal only: the vertical iris range is ~2 px, its std is noise
         if kind == "head_pointing" and self._iris_std and good.sum() > 30:  # did the eyes really stay still?
             moved = np.zeros(len(t), bool)
             for c0 in np.arange(t[0], t[-1], 4.0):
                 chunk = good & (t >= c0) & (t < c0 + 4.0)
-                if chunk.sum() > 10 and np.mean(uv[chunk].std(axis=0)) > PROTO["iris_fixed_ratio"] * self._iris_std:
+                if chunk.sum() > 10 and uv[chunk, 0].std() > PROTO["iris_fixed_ratio"] * self._iris_std:
                     moved |= chunk
             self._add_lost(t, moved, step, "iris_moved")
             info["iris_moved_frac"] = float(moved.sum() / max(good.sum(), 1))

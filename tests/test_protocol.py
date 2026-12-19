@@ -90,6 +90,33 @@ def test_gate_rejects_an_eye_that_never_left_the_old_target_or_came_late():
     assert _run(_frames(rng, 4.5, A, B, n=200)).reasons == ["no_displacement"]
 
 
+def test_gate_without_frames_before_the_target_asks_for_no_jump():
+    # after a sweep or a card nothing precedes the target: waiting for a displacement would fail every such target
+    assert _run(_frames(np.random.default_rng(5), None, A, A), t0=0.0).ok
+
+
+def test_gate_head_free_sees_the_head_as_the_jump_and_waits_for_it_to_stop():
+    rng = np.random.default_rng(6)
+    H = np.array([0, 0, 0, 0, 1.0, 0])  # head x moves by 100 sigma0, the iris does not
+
+    def run(frames, head_free):
+        gate, res = FixationGate(SIGMA, 0.5), None
+        for t, v, e, f in frames:
+            if t == 1.0:
+                gate.start(t, None, None, True, head_free)
+            res = gate.push(t, v, e, f) or res
+            if res:
+                break
+        return res
+
+    turned = _frames(rng, 1.3, A, H)
+    assert run(turned, False).reasons == ["no_displacement"]  # iris only: nothing happened
+    r = run(turned, True)
+    assert r.ok and r.t_move > 1.3
+    drifting = [(t, v + np.r_[0, 0, 0, 0, 1.5 * t, 0], e, f) for t, v, e, f in _frames(rng, 1.3, A, B)]  # eyes land, head keeps turning
+    assert run(drifting, False).ok and run(drifting, True).reasons == ["no_landing"]
+
+
 def test_gate_rejects_a_gaze_elsewhere_but_not_when_no_model_exists_yet():
     rng = np.random.default_rng(2)
     far = lambda v: (False, 900.0)  # fast model: 900 px from the target

@@ -14,6 +14,7 @@ from gazetrack.features import pad_blink_cores
 from gazetrack.model import build_pipeline
 
 EYE = slice(0, 4)  # iris columns of a feature vector
+HEAD = slice(4, 6)  # head forward-axis columns
 
 
 # ---------------------------------------------------------------- plan
@@ -188,6 +189,8 @@ class FixationGate:
     (face, outside the blink mask computed from the window itself: the eye does not move, so the 75th percentile of
     its EAR (robust to a long closure) is the open-eye reference at this height; the window is extended up to twice its length for that), the dispersion is small, and, for training targets
     once a fast model exists, the prediction is within R of the target. Timeout -> result not ok.
+    Head free (`start(head_free=True)`): the head moving also counts as the jump (the iris compensates and moves little),
+    and the eye lands only once the head is still too, otherwise the window opens while the head still turns.
     shortcut: the displacement is not checked for its direction, only its size."""
 
     def __init__(self, sigma: np.ndarray, rho: float):
@@ -206,17 +209,21 @@ class FixationGate:
         self._frames.append(fr)
         p = PROTO
         if self._phase == "move":
-            recent = [f[1][EYE] for f in self._frames[-5:] if f[3]]
+            recent = [f[1] for f in self._frames[-5:] if f[3]]
             if self._base is not None and len(recent) == 5:
-                d = (np.mean(recent, axis=0) - self._base) / self.sigma[EYE]
-                if np.sqrt(np.mean(d**2)) > p["displace_sigma"]:
+                d = (np.mean(recent, axis=0) - self._base) / self.sigma
+                if np.sqrt(np.mean(d[EYE] ** 2)) > p["displace_sigma"] or (
+                        self._head_free and np.sqrt(np.mean(d[HEAD] ** 2)) > p["head_displace_sigma"]):
                     self._t_move, self._phase, self._still0 = t, "land", None
             if self._phase == "move" and t - self._t0 > p["timeout_s"]:
                 return self._end(False, ["no_displacement"])
         if self._phase == "land":
             prev = self._frames[-2] if len(self._frames) > 1 else None
-            moved = (not face) or prev is None or not prev[3] or np.sqrt(
-                np.mean(((fr[1][EYE] - prev[1][EYE]) / self.sigma[EYE]) ** 2)) > 2.5  # pure noise gives ~1.4
+            moved = (not face) or prev is None or not prev[3]
+            if not moved:
+                dv = (fr[1] - prev[1]) / self.sigma
+                moved = np.sqrt(np.mean(dv[EYE] ** 2)) > 2.5 or (  # pure noise gives ~1.4
+                    self._head_free and np.sqrt(np.mean(dv[HEAD] ** 2)) > p["head_still_sigma"])
             if moved or t - self._t0 < 0.35:  # no landing before a human reaction time (nothing seen to wait for)
                 self._still0 = None
             elif self._still0 is None:
@@ -237,11 +244,16 @@ class FixationGate:
             return 0.0
         return min(1.0, (self._frames[-1][0] - self._t_win0) / PROTO["window_s"])
 
-    def start(self, t: float, median_disp: float | None = None, plausible=None, need_move: bool = True) -> None:
+    def start(self, t: float, median_disp: float | None = None, plausible=None, need_move: bool = True,
+              head_free: bool = False) -> None:
         """The target has just appeared. `median_disp`: median dispersion (sigma0) of the fixations already
-        accepted at this height. `need_move=False`: the eye is already near (no jump to detect). `plausible(vec) -> (within R, distance px)`: fast model, None before it exists."""
-        before = [f[1][EYE] for f in self._past if f[3] and t - 0.4 <= f[0] <= t]
+        accepted at this height. `need_move=False`: the eye is already near (no jump to detect). `plausible(vec) -> (within R, distance px)`: fast model, None before it exists.
+        `head_free`: the head moves during this target (step 4). Without frames just before (after a sweep or a card)
+        there is nothing to compare with: no jump is required, the landing and the checks still apply."""
+        before = [f[1] for f in self._past if f[3] and t - 0.4 <= f[0] <= t]
         self._base = np.median(before, axis=0) if len(before) >= 3 else None
+        need_move = need_move and self._base is not None
+        self._head_free = head_free
         self._t0, self._phase, self._frames = t, "move" if need_move else "land", []
         self._median_disp, self._plausible = median_disp, plausible
         self._t_move = None if need_move else t  # no jump to see (first target, retry of an unsteady one)

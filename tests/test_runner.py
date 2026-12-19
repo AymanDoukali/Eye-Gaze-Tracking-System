@@ -147,6 +147,21 @@ def test_nose_pointing_where_the_head_does_not_move_is_not_used(tmp_path):
     assert not (labelled_frames(s)["usable"] & (labelled_frames(s)["kind"] == "head_pointing")).any()
 
 
+def test_nose_pointing_keeps_the_blocks_where_only_the_vertical_iris_is_noisy(tmp_path):
+    user = SimUser(8)
+    orig = user.frame
+
+    def frame(view):  # glasses and a low camera rate: the vertical iris jitters while the eyes stay still
+        f = orig(view)
+        if view.block == "head_pointing" and f.feats is not None:
+            f.feats.vector[[1, 3]] += user.rng.normal(scale=0.01, size=2)
+        return f
+
+    user.frame = frame
+    runner, _, _ = _drive(tmp_path, True, user)
+    assert runner.result["meta"]["head_pointing"]["iris_moved_frac"] < 0.1
+
+
 def test_the_fast_models_never_see_the_history(tmp_path):
     def r_px(history, name):
         rec = SessionRecorder(tmp_path / name, SCREEN)

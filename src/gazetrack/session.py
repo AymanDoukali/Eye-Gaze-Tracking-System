@@ -164,6 +164,16 @@ def grouped_folds(group, t, k: int = 8, purge_s: float = PURGE_S, seed: int = 0)
     return folds
 
 
+def drift_error_px(s: dict, model: GazeModel) -> float:
+    """Median error (px) of the final model on the drift trials at the end of the session: the same targets
+    as the validation, seen again minutes later. Far above the validation error = the posture changed."""
+    lf = labelled_frames(s)
+    ids = [i for i in np.unique(lf["trial"]) if i >= 0 and s["trial_kind"][i] == "drift" and (lf["trial"] == i)[lf["usable"]].any()]
+    err = [np.hypot(*(np.median(model.predict(lf["X"][m]), axis=0) - lf["Y"][m][0]))
+           for m in ((lf["trial"] == i) & lf["usable"] for i in ids)]
+    return float(np.median(err)) if err else float("nan")
+
+
 def fit_session(s: dict, kind: str = MODEL_KIND, history=None, block_s: float = 8.0):
     """Model fitted on the train frames of a session (+ earlier sessions) and its error on the validation
     trials, which the model never saw. Returns (model, ErrorReport, per-trial rows (x, y, error px))."""

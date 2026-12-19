@@ -86,6 +86,7 @@ def test_quick_session_with_a_simulated_user(tmp_path):
     assert 30 < seconds < 170  # the simulated user reads each card in 0.1 s
     s = load_session3(tmp_path / "calibration-sim.npz")
     assert s["meta"]["status"] == "complet" and s["meta"]["val_median_px"] < 300
+    assert s["meta"]["drift_px"] < 2 * s["meta"]["val_median_px"] + 50 and not s["meta"]["drift_alert"]  # a still user does not drift
     ok = [(k, st) for k, st in zip(s["trial_kind"], s["trial_status"], strict=True) if k in ("fixation", "validation") and st == "ok"]
     assert len(ok) >= 11  # most of the 13 targets accepted
     lf = labelled_frames(s)

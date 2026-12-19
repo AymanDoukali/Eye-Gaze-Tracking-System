@@ -135,7 +135,8 @@ def _session3_report(paths) -> tuple[str, dict]:
           "## Qualite", "",
           (f"- erreur de validation : mediane {m.get('val_median_px', float('nan')):.0f} px, "
            f"p90 {m.get('val_p90_px', float('nan')):.0f} px sur {m.get('n_val', 0)} points"),
-          f"- derive : {m.get('drift_sigma0', float('nan')):.1f} sigma0 (alerte au-dela de 8)",
+          (f"- derive : erreur {m.get('drift_px', float('nan')):.0f} px sur les points de controle (alerte au-dela de "
+           f"2 x l'erreur de validation) ; decalage de l'iris {m.get('drift_sigma0', float('nan')):.1f} sigma0"),
           f"- seuil de clignement rho = {m.get('rho', float('nan')):.2f}, marge {m.get('rho_margin', float('nan')):.2f}",
           (f"- poursuite : {pur.get('pursuit_lost_frac', float('nan')):.0%} de frames perdues ; retard mesure "
            f"{lag.get('lag_s', float('nan')) * 1000:.0f} ms (dispersion entre blocs {lag.get('iqr_s', float('nan')) * 1000:.0f} ms, "
@@ -145,9 +146,9 @@ def _session3_report(paths) -> tuple[str, dict]:
         q = load_session3(p)["meta"]
         cover.append([Path(p).stem.removeprefix("calibration-"), q.get("mode"), q.get("correction", "?"),
                       f"{q.get('camera_fps_measured', float('nan')):.0f}", f"{q.get('val_median_px', float('nan')):.0f}",
-                      f"{q.get('drift_sigma0', float('nan')):.1f}"])
+                      f"{q.get('drift_px', float('nan')):.0f}"])
     md += ["## Conditions couvertes (sessions du profil)", "",
-           _table(["Session", "Mode", "Correction", "i/s", "Erreur val. (px)", "Derive (sigma0)"], cover)]
+           _table(["Session", "Mode", "Correction", "i/s", "Erreur val. (px)", "Derive (px)"], cover)]
     return "\n".join(md), {"val_median_px": m.get("val_median_px", float("nan")), "usable_frames": int(lf["usable"].sum())}
 
 

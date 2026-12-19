@@ -39,7 +39,7 @@ from gazetrack.protocol import (
     pursuit_lost,
     session_plan,
 )
-from gazetrack.session import SessionRecorder, fit_session
+from gazetrack.session import SessionRecorder, drift_error_px, fit_session
 
 _EAR = EXTRA_NAMES.index("ear")
 CORRECTIONS = ("aucune", "lunettes", "lentilles")
@@ -461,7 +461,7 @@ class Runner:
                     break
         self._frac = 0.97
         drift = float(np.median(drifts)) if drifts else float("nan")
-        self.rec.save(drift_sigma0=drift, drift_alert=bool(drift > PROTO["drift_alert_sigma"]), drift_values=drifts)
+        self.rec.save(drift_sigma0=drift, drift_values=drifts)  # iris shift in sigma0: information, the alert is in px (see _finish)
 
     def _notes(self, report) -> list:
         """What the user reads at the end: the error in physical units, and why to redo if it is wrong."""
@@ -487,9 +487,12 @@ class Runner:
     # ---- end: fit and report
     def _finish(self):
         yield View("card", title="Calcul du modele...", step=4, progress=1.0)
-        model, report, rows = fit_session(self.rec.as_session(), self.kind, self.history)
+        s = self.rec.as_session()
+        model, report, rows = fit_session(s, self.kind, self.history)
+        drift = drift_error_px(s, model)
         meta = {"val_median_px": report.median_px, "val_p90_px": report.p90_px, "n_val": report.n_points,
-                "cv_error_px": model.cv_error_px, "n_history": model.n_history}
+                "cv_error_px": model.cv_error_px, "n_history": model.n_history, "drift_px": drift,
+                "drift_alert": bool(drift > PROTO["drift_alert_ratio"] * report.median_px)}
         self.status = "complet"
         self.rec.save(**meta)
         self.result = {"model": model, "report": report, "rows": rows, "meta": self.rec.meta, "notes": self._notes(report)}

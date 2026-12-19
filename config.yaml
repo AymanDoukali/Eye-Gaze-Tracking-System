@@ -107,7 +107,7 @@ protocol:
   sweep_min_px: 350
   sweep_speeds: [200, 300, 380]       # px/s, mean speed of a sweep
   sweep_rest_s: 0.25
-  drift_alert_sigma: 8                # provisional: human repeatability floor is 3-5 sigma0
+  drift_alert_ratio: 2.0              # drift alert: median error on the drift trials > this x the validation error (13 sigma0 of iris shift = 80-240 px was normal)
 
 demo:
   window: gazetrack

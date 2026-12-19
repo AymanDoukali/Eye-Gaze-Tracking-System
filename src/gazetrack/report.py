@@ -24,6 +24,7 @@ from gazetrack.calibration import (
 from gazetrack.config import ALPHAS, BLINK_FALLBACK_EAR, EDGE, LEAD_IN_S, SMOOTHING_WINDOWS
 from gazetrack.features import FEATURE_NAMES, blink_mask
 from gazetrack.model import GazeModel, build_pipeline
+from gazetrack.session import is_schema3, labelled_frames, load_session3
 
 # Columns of the per-point matrix Xfull: the 6 model features, then EXTRA_NAMES.
 SETS = {
@@ -112,9 +113,50 @@ def _px(x):
     return f"{x:.0f}"
 
 
+# ---------------------------------------------------------------- schema-3 report
+def _session3_report(paths) -> tuple[str, dict]:
+    """Collection quality of the last schema-3 session, and the conditions covered by all of them."""
+    s = load_session3(paths[-1])
+    m, lf = s["meta"], labelled_frames(s)
+    kinds, status, reasons = s["trial_kind"], s["trial_status"], s["trial_reasons"]
+    t, face = s["frm_t"], s["frm_face"]
+    dur = float(t[-1] - t[0]) if len(t) > 1 else 0.0
+    rows = [[k, int(((kinds == k) & (status == "ok")).sum()), int(((kinds == k) & (status != "ok")).sum()),
+             ", ".join(sorted({r for r, kk, st in zip(reasons, kinds, status, strict=True) if kk == k and st != "ok" and r}))]
+            for k in dict.fromkeys(kinds)]
+    pur = m.get("pursuit", {})
+    lag = pur.get("lag_diag", {})
+    md = [f"# Session {s['name']} (schema 3, {m.get('status')})", "",
+          (f"Mode {m.get('mode')} - {dur:.0f} s - {len(t)} frames traitees ({face.mean():.0%} avec visage) - "
+          f"{len(s['cap'])} captees, {int(len(s['cap']) - s['cap'][:, 3].sum()) if len(s['cap']) else 0} non ecrites en video - "
+          f"camera {m.get('camera_fps_measured', float('nan')):.0f} i/s - correction : {m.get('correction', '?')}"), "",
+          "## Essais", "", _table(["Type", "Acceptes", "Autres", "Raisons"], rows), "",
+          f"Frames utilisables : {int(lf['usable'].sum())} / {len(t)}", "",
+          "## Qualite", "",
+          (f"- erreur de validation : mediane {m.get('val_median_px', float('nan')):.0f} px, "
+           f"p90 {m.get('val_p90_px', float('nan')):.0f} px sur {m.get('n_val', 0)} points"),
+          f"- derive : {m.get('drift_sigma0', float('nan')):.1f} sigma0 (alerte au-dela de 8)",
+          f"- seuil de clignement rho = {m.get('rho', float('nan')):.2f}, marge {m.get('rho_margin', float('nan')):.2f}",
+          (f"- poursuite : {pur.get('pursuit_lost_frac', float('nan')):.0%} de frames perdues ; retard mesure "
+           f"{lag.get('lag_s', float('nan')) * 1000:.0f} ms (dispersion entre blocs {lag.get('iqr_s', float('nan')) * 1000:.0f} ms, "
+           "diagnostic seulement : les etiquettes utilisent le retard de reference)"), ""]
+    cover = []
+    for p in paths:
+        q = load_session3(p)["meta"]
+        cover.append([Path(p).stem.removeprefix("calibration-"), q.get("mode"), q.get("correction", "?"),
+                      f"{q.get('camera_fps_measured', float('nan')):.0f}", f"{q.get('val_median_px', float('nan')):.0f}",
+                      f"{q.get('drift_sigma0', float('nan')):.1f}"])
+    md += ["## Conditions couvertes (sessions du profil)", "",
+           _table(["Session", "Mode", "Correction", "i/s", "Erreur val. (px)", "Derive (sigma0)"], cover)]
+    return "\n".join(md), {"val_median_px": m.get("val_median_px", float("nan")), "usable_frames": int(lf["usable"].sum())}
+
+
 # ---------------------------------------------------------------- report
 def build_report(paths) -> tuple[str, dict]:
     """Return (markdown, metrics) for the last session of `paths`."""
+    paths = sorted(paths, key=lambda p: Path(p).name)
+    if is_schema3(paths[-1]):
+        return _session3_report([p for p in paths if is_schema3(p)])
     sessions = [load_session(p) for p in sorted(paths, key=lambda p: Path(p).name)]
     cur, previous = sessions[-1], sessions[:-1]
     if cur["mode"] == "continuous":

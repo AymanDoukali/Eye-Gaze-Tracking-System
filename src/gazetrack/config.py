@@ -74,11 +74,6 @@ PURGE_S = _k["purge_s"]
 
 _d = _c["demo"]
 WINDOW_NAME = _d["window"]
-SETTLE_S = _d["settle_s"]
-FRAMES = _d["frames"]
-POINT_TIMEOUT_S = _d["point_timeout_s"]
-MAX_RETRIES = _d["max_retries"]
-VALIDATION_SETTLE_S = _d["validation_settle_s"]
 WARN_PCT = _d["warn_pct"]
 
 SMOOTHING_WINDOWS = _tuple(_c["report"]["smoothing_windows"])

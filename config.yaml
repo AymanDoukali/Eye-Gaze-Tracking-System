@@ -109,11 +109,6 @@ protocol:
 
 demo:
   window: gazetrack
-  settle_s: 0.7                       # time for the eye to reach a target before recording
-  frames: 30                          # valid frames recorded per target
-  point_timeout_s: 5.0
-  max_retries: 3
-  validation_settle_s: 1.2            # longer: with the head free it takes ~1 s to settle
   warn_pct: 8.0                       # median validation error (% of diagonal) above which we advise redoing
 
 report:

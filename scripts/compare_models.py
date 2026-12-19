@@ -50,6 +50,7 @@ from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from gazetrack.config import BLOCKS, DATA_DIR, MLFLOW_EXPERIMENT, MLFLOW_URI, PURGE_S
 from gazetrack.report import _cont_data, load_session
+from gazetrack.session import is_schema3, labelled_frames, load_session3
 
 Q50, Q90 = -2 * np.log(0.5), -2 * np.log(0.1)  # chi-square(2 dof) quantiles of the 50 % / 90 % ellipses
 
@@ -149,10 +150,20 @@ def load_all():
     X, Y, sess, grp, t, names, fix = [], [], [], [], [], [], {}
     screens = set()
     for k, path in enumerate(sorted(glob.glob(str(DATA_DIR / "calibration-*.npz")))):
-        s = load_session(path)
+        s = load_session3(path) if is_schema3(path) else load_session(path)
         screens.add(tuple(s["S"]))
         names.append(s["name"])
-        if s["mode"] == "continuous":
+        if is_schema3(path):  # train frames of accepted trials; the validation trials are the "fixations" of F
+            lf = labelled_frames(s)
+            tr, va = lf["usable"] & (lf["split"] == "train"), lf["usable"] & (lf["split"] == "val")
+            tt, g = lf["t"][tr], lf["trial"][tr].copy()
+            pur = lf["kind"][tr] == "pursuit"
+            g[pur] = 100000 + ((tt[pur] - tt[pur].min()) // 8).astype(int) if pur.any() else 0
+            X.append(lf["X"][tr]), Y.append(lf["Y"][tr]), t.append(tt), grp.append(g)
+            ids = np.unique(lf["trial"][va])
+            fix[k] = (np.array([np.median(lf["X"][va & (lf["trial"] == i)], axis=0) for i in ids]),
+                      np.array([lf["Y"][va & (lf["trial"] == i)][0] for i in ids]))
+        elif s["mode"] == "continuous":
             tt, Xf, Yf = _cont_data(s)
             edges = np.linspace(tt.min(), tt.max() + 1e-9, BLOCKS + 1)
             X.append(Xf[:, :6]), Y.append(Yf), t.append(tt), grp.append(np.digitize(tt, edges[1:-1]))

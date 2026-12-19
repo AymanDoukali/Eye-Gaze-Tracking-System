@@ -91,6 +91,10 @@ def test_quick_session_with_a_simulated_user(tmp_path):
     lf = labelled_frames(s)
     assert lf["usable"].sum() > 300 and np.isfinite(lf["Y"][lf["usable"]]).all()
     assert "evt_name" in s and "face_lost" in list(s["evt_name"])
+    from gazetrack.report import build_report
+
+    md, metrics = build_report([str(tmp_path / "calibration-sim.npz")])
+    assert "## Essais" in md and metrics["usable_frames"] == lf["usable"].sum()
 
 
 def test_escape_leaves_a_readable_incomplete_file(tmp_path):

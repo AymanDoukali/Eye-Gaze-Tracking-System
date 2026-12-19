@@ -118,12 +118,15 @@ class TrialQueue:
 
 # ---------------------------------------------------------------- fast model
 def _axis_features(V: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Iris only. With the head still during the anchors its features are pure noise to a ridge, and when the
+    posture then changes (head trials, pursuit) they extrapolate wildly: on a real session the median
+    pursuit error was 1378 px with them, 316 px without."""
     V = np.atleast_2d(V)
-    return np.c_[(V[:, 0] + V[:, 2]) / 2, V[:, 4]], np.c_[(V[:, 1] + V[:, 3]) / 2, V[:, 5]]
+    return ((V[:, 0] + V[:, 2]) / 2)[:, None], ((V[:, 1] + V[:, 3]) / 2)[:, None]
 
 
 class FastModel:
-    """Two ridge models (x <- mean iris u + head x, y <- mean iris v + head y) on one vector per fixation.
+    """Two ridge models (x <- mean iris u, y <- mean iris v) on one vector per fixation.
     Built after the 9 anchors, it only decides whether a later fixation is plausible, with radius R."""
 
     def __init__(self, screen_size):
@@ -368,6 +371,8 @@ def lag_diagnostic(t, pred_xy, ok, target_fn, block_s: float = 8.0, fs: float = 
     and per block of ~block_s. It is only a diagnostic: with a webcam the blocks disagree (`iqr_s` large),
     so labels use the fixed reference lag. Returns {lag_s, blocks_s, iqr_s}."""
     t, ok = np.asarray(t, float), np.asarray(ok, bool)
+    if ok.sum() < 10:  # nothing usable (every frame flagged lost): no diagnostic, not a crash
+        return {"lag_s": float("nan"), "blocks_s": [], "iqr_s": float("nan")}
     g = np.arange(t[0], t[-1], 1 / fs)
     pred = np.c_[np.interp(g, t[ok], np.asarray(pred_xy)[ok, 0]), np.interp(g, t[ok], np.asarray(pred_xy)[ok, 1])]
     near = np.array([np.abs(t[ok] - x).min() < 2 / fs * 3 for x in g]) if ok.any() else np.zeros(len(g), bool)

@@ -436,7 +436,7 @@ class Runner:
                 else:
                     i += 1
             info["pursuit_lost_frac"] = float(lost.sum() / len(t))
-            if face.sum() > 90:
+            if (face & ~lost).sum() > 90:
                 info["lag_diag"] = lag_diagnostic(t, pred, face & ~lost, lambda g: path.target_at(g - t0))
         self._frac = 0.9
         self.rec.save(pursuit=info, pursuit_seed=self.seed + 1)

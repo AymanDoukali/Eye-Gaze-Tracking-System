@@ -156,6 +156,13 @@ def test_lag_diagnostic_finds_the_delay_without_noise_and_reports_the_spread():
     assert np.isfinite(lag_diagnostic(t, noisy, np.ones(len(t), bool), p.target_at)["iqr_s"])
 
 
+def test_lag_diagnostic_with_no_usable_frame_returns_nan():
+    p = SweepPath(SCREEN, 20, seed=1)
+    t = np.arange(0, 20, 1 / 30)
+    d = lag_diagnostic(t, p.target_at(t), np.zeros(len(t), bool), p.target_at)
+    assert np.isnan(d["lag_s"]) and np.isnan(d["iqr_s"])
+
+
 def test_head_gauge_and_compensation():
     g = HeadGauge([0.0, 0.0])
     for a in np.linspace(0, 2 * np.pi, 40, endpoint=False):

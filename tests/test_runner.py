@@ -109,3 +109,18 @@ def test_escape_leaves_a_readable_incomplete_file(tmp_path):
         pass
     s = load_session3(tmp_path / "calibration-esc.npz")
     assert s["meta"]["status"] == "incomplet" and 0 < len(s["frm_t"]) < 300  # the cards are not recorded, Esc itself is not a frame
+
+
+def test_pursuit_where_every_frame_is_far_from_the_dot_does_not_crash(tmp_path):
+    """A first real session crashed here: all frames flagged lost left nothing for the lag diagnostic."""
+    user = SimUser(3)
+    orig = user._gaze
+
+    def lookaway(view):  # during the pursuit the user stares at a corner
+        g = orig(view)
+        return np.array([50.0, 50.0]) if view.step == 3 else g
+
+    user._gaze = lookaway
+    runner, _, _ = _drive(tmp_path, True, user)
+    assert runner.result["meta"]["pursuit"]["pursuit_lost_frac"] > 0.8
+    assert "Poursuite : le regard a souvent quitte le point" in runner.result["notes"]

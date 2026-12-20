@@ -91,6 +91,35 @@ class Tuned:
         return self.model_.predict(X)
 
 
+class Weighted:
+    """An estimator fitted with per-row weights computed from the training rows only. The weights are rescaled to a
+    mean of 1: a ridge penalty is not scaled with them, so unnormalised weights summing to 43 instead of 3500 rows
+    would make alpha ~80 times stronger and the comparison would measure the penalty, not the weighting."""
+
+    def __init__(self, estimator, weights, param: str = "ridge__sample_weight"):
+        self.estimator, self.weights, self.param = estimator, weights, param
+
+    def fit(self, X, y):
+        w = np.asarray(self.weights, float)
+        self.estimator.fit(X, y, **{self.param: w * len(w) / w.sum()})
+        return self
+
+    def predict(self, X):
+        return self.estimator.predict(X)
+
+
+def group_weights(group, kind_of_group: dict | None = None, power: float = 1.0, by_kind: bool = False) -> np.ndarray:
+    """Weight of each training row: 1 / (frames of its group) ** power, so a group counts the same whatever its length
+    (power 1), or in between (0.5). `by_kind`: each protocol present counts the same, whatever its number of frames."""
+    group = np.asarray(group)
+    if by_kind:
+        kind = np.array([kind_of_group[g] for g in group])
+        n = pd.Series(kind).map(pd.Series(kind).value_counts()).to_numpy()
+        return 1.0 / n
+    n = pd.Series(group).map(pd.Series(group).value_counts()).to_numpy()
+    return 1.0 / n.astype(float) ** power
+
+
 @dataclass
 class Result:
     """Held-out errors (px, one axis)."""

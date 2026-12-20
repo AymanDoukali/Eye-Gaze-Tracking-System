@@ -5,8 +5,10 @@ from gazetrack.bench import (
     Dataset,
     Result,
     Tuned,
+    Weighted,
     adopt,
     evaluate,
+    group_weights,
     joint,
     leave_one_kind_out,
     paired_delta,
@@ -70,3 +72,28 @@ def test_joint_estimator_is_fitted_on_both_axes_and_scored_on_one():
     ds.y[:, 1] = 1000 - ds.y[:, 0]  # y is a function of the same signal
     a, b = evaluate("test/joint", lambda g, t: joint(Ridge(alpha=1e-6)), ds, ["signal"], 1, seeds=range(1), log=False)
     assert a.essai < 20 and b.kind_frames.max() < 40
+
+
+def test_group_weights_make_each_group_or_protocol_count_once():
+    g = np.array([0, 0, 0, 0, 1, 1, 2])
+    w = group_weights(g)
+    assert np.allclose([w[g == i].sum() for i in range(3)], 1)
+    assert np.allclose(group_weights(g, power=0), 1)
+    w = group_weights(g, {0: "a", 1: "a", 2: "b"}, by_kind=True)
+    assert np.isclose(w[:6].sum(), 1) and np.isclose(w[6:].sum(), 1)
+
+
+def test_weighted_ridge_follows_the_heavy_rows():
+    X = np.r_[np.zeros((50, 1)), np.ones((1, 1))]
+    y = np.r_[np.zeros(50), [10.0]]
+    light = Weighted(ridge(1e-6), np.ones(51)).fit(X, y).predict([[1.0]])[0]
+    heavy = Weighted(ridge(1e-6), np.r_[np.ones(50), [1000.0]]).fit(X, y).predict([[1.0]])[0]
+    assert abs(heavy - 10) < abs(light - 10)
+
+
+def test_weights_are_rescaled_so_the_penalty_keeps_its_meaning():
+    X = np.random.default_rng(0).standard_normal((40, 2))
+    y = X @ [1.0, -2.0]
+    a = Weighted(ridge(1.0), np.ones(40)).fit(X, y).predict(X)
+    b = Weighted(ridge(1.0), np.full(40, 0.001)).fit(X, y).predict(X)
+    assert np.allclose(a, b)

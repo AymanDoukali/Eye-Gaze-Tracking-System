@@ -30,19 +30,27 @@ class Webcam:
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
         if not self.cap.isOpened():
             raise RuntimeError(f"Unable to open camera {self.camera_id}")
-        if exposure is None:
-            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)  # DirectShow: 0.75 = auto, 0.25 = manual
-        else:
-            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
-            self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+        self._size = tuple(size)
+        self._set_exposure(exposure)
         self.error: str | None = None
         self._latest = None  # (frame, t, idx, driver_ms)
         self._stop = False
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
+    def _set_exposure(self, exposure) -> None:
+        if exposure is None:
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)  # DirectShow: 0.75 = auto, 0.25 = manual
+        else:
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+
     def reconfigure(self, size, exposure: float | None = None) -> None:
-        """Same camera, other resolution / exposure (reopened: DirectShow does not change size on a live stream)."""
+        """Same camera, other resolution / exposure. Only a new size reopens the device (DirectShow cannot resize a
+        live stream); reopening in a row can freeze `VideoCapture`, so the exposure is set on the open camera."""
+        if tuple(size) == self._size:
+            self._set_exposure(exposure)
+            return
         self.release()
         self._start(size, exposure)
 

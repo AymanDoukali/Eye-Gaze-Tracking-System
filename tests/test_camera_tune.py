@@ -33,6 +33,7 @@ def instant(monkeypatch):
     """Virtual clock: the camera advances it, so the test does not wait."""
     clock = {"t": 0.0}
     monkeypatch.setattr(ct.time, "perf_counter", lambda: clock["t"])
+    monkeypatch.setitem(ct.T, "sizes", [BIG, SMALL])  # the tests do not depend on the sizes in config.yaml
     orig = FakeCam.read_timed
 
     def read(self, *a, **k):

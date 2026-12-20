@@ -17,7 +17,7 @@ camera:
   offset_mm: [0, 0]                   # camera centre relative to the screen's top centre (x right, y up): unused today, kept with each session
   hfov_deg: 70                        # horizontal field of view of the webcam (data sheet): distance and angles
   tune:                               # at the start of every calibration: try these settings, keep the best (camera_tune.py)
-    sizes: [[1920, 1080], [1280, 720]]  # tried largest first
+    sizes: [[1280, 720]]              # tried largest first; this webcam answers 1280x720 to a 1080p request, and each reopen risks a DirectShow freeze
     exposures: [null, -5, -6]         # null = driver auto; else manual DirectShow exposure (log2 s): auto exposure drops to 15 i/s in a dim room
     target_fps: 24                    # processed frames/s (camera + landmarks) a setting must reach to be good
     brightness: [80, 190]             # mean grey level of the image that is neither too dark nor burnt

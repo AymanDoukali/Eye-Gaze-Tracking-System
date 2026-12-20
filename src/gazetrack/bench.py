@@ -41,11 +41,13 @@ class Dataset:
         return np.column_stack([self.feat[n] for n in names])
 
 
-def load_dataset(path, lag_s: float = LAG_PRIOR_S) -> Dataset:
+def load_dataset(path, lag_s: float = LAG_PRIOR_S, rho: float | None = None, glitch: bool = True) -> Dataset:
+    """`rho`, `glitch`: see session.labelled_frames. Rows of one session only differ between recipes by being kept or not,
+    so `load_dataset(path, rho=-1, glitch=False)` is the superset every recipe is a mask of (`recipe_mask`)."""
     from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES
 
     s = load_session3(path)
-    lf = labelled_frames(s, lag_s)
+    lf = labelled_frames(s, lag_s, rho, glitch)
     m = lf["usable"] & (lf["split"] == "train")
     F = np.c_[lf["X"], lf["extra"]]
     feat = {n: F[m, j] for j, n in enumerate((*FEATURE_NAMES, *EXTRA_NAMES))}
@@ -58,6 +60,16 @@ def load_dataset(path, lag_s: float = LAG_PRIOR_S) -> Dataset:
         if sw.any():
             group[sw] = 100000 * (j + 1) + ((t[sw] - t[sw].min()) // BLOCK_S).astype(int)
     return Dataset(feat, lf["Y"][m], t, group, kind, s["S"])
+
+
+def recipe_mask(path, rho: float | None = None, glitch: bool = True, lag_s: float = LAG_PRIOR_S) -> np.ndarray:
+    """Which rows of the superset dataset (`rho=-1, glitch=False`) a recipe keeps: train and test can then be masked
+    differently while the test frames stay identical across recipes."""
+    s = load_session3(path)
+    every = labelled_frames(s, lag_s, -1.0, False)
+    keep = labelled_frames(s, lag_s, rho, glitch)
+    train = every["split"] == "train"
+    return keep["usable"][every["usable"] & train]
 
 
 def ridge(alpha: float = 1.0):
@@ -163,28 +175,36 @@ def _fit_predict(make, ds: Dataset, X, tr, te, axis):
         return (pred[:, axis] if both else pred) * ds.screen[axis]
 
 
-def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=range(5)) -> Result:
-    """Scheme A. Each group is tested once per seed; its errors are averaged over the seeds."""
+def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=range(5), train_mask=None, test_mask=None) -> Result:
+    """Scheme A. Each group is tested once per seed; its errors are averaged over the seeds.
+    `train_mask` / `test_mask` (bool per row): rows never trained on / never scored (recipe experiments)."""
     X = ds.X(names)
+    train_mask = np.ones(len(X), bool) if train_mask is None else train_mask
+    test_mask = np.ones(len(X), bool) if test_mask is None else test_mask
     per_seed = []
     for seed in seeds:
         err = np.full(len(X), np.nan)
         for tr, te in grouped_folds(ds.group, ds.t, k=k, purge_s=PURGE_S, seed=seed):
+            tr, te = tr[train_mask[tr]], te[test_mask[te]]
+            if not len(te):
+                continue
             err[te] = abs(_fit_predict(make, ds, X, tr, te, axis) - ds.y[te, axis])
         per_seed.append(pd.Series(err).groupby(ds.group).median())
-    g = pd.concat(per_seed, axis=1).mean(axis=1)
+    g = pd.concat(per_seed, axis=1).mean(axis=1).dropna()
     kind_of = pd.Series(ds.kind).groupby(ds.group).first().loc[g.index]
     return Result(g, kind_of, pd.Series(dtype=float))
 
 
-def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS) -> Result:
+def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS, train_mask=None, test_mask=None) -> Result:
     """Scheme B. Train on every other protocol, test on the one held out (no purge needed: no shared time)."""
     X = ds.X(names)
+    train_mask = np.ones(len(X), bool) if train_mask is None else train_mask
+    test_mask = np.ones(len(X), bool) if test_mask is None else test_mask
     err = np.full(len(X), np.nan)
     for k in kinds:
-        te = np.flatnonzero(ds.kind == k)
+        te = np.flatnonzero((ds.kind == k) & test_mask)
         if len(te):
-            err[te] = abs(_fit_predict(make, ds, X, np.flatnonzero(ds.kind != k), te, axis) - ds.y[te, axis])
+            err[te] = abs(_fit_predict(make, ds, X, np.flatnonzero((ds.kind != k) & train_mask), te, axis) - ds.y[te, axis])
     ok = ~np.isnan(err)
     g = pd.Series(err[ok]).groupby(ds.group[ok]).median()
     kind_of = pd.Series(ds.kind[ok]).groupby(ds.group[ok]).first().loc[g.index]
@@ -212,9 +232,11 @@ def adopt(a: Result, b: Result, a_b: Result, b_b: Result) -> dict:
             "adopt": hi < 0 and not vetoed and b.p90 <= a.p90}
 
 
-def evaluate(label: str, make, ds: Dataset, names, axis: int, seeds=range(5), params: dict | None = None, log: bool = True):
+def evaluate(label: str, make, ds: Dataset, names, axis: int, seeds=range(5), params: dict | None = None, log: bool = True,
+             train_mask=None, test_mask=None):
     """Both schemes for one configuration; one MLflow run. Returns (scheme A result, scheme B result)."""
-    a, b = repeated_group_cv(make, ds, names, axis, seeds=seeds), leave_one_kind_out(make, ds, names, axis)
+    a = repeated_group_cv(make, ds, names, axis, seeds=seeds, train_mask=train_mask, test_mask=test_mask)
+    b = leave_one_kind_out(make, ds, names, axis, train_mask=train_mask, test_mask=test_mask)
     if log:
         log_run(f"{label}/{'xy'[axis]}", {"axis": "xy"[axis], "n_vars": len(names), "vars": ",".join(names), **(params or {})},
                 {**{f"A_{k}": v for k, v in a.summary().items()}, **{f"B_{k}": v for k, v in b.kind_frames.items()},

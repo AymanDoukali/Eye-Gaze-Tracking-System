@@ -118,12 +118,14 @@ def load_session3(path) -> dict:
     return s
 
 
-def labelled_frames(s: dict, lag_s: float = LAG_PRIOR_S) -> dict:
+def labelled_frames(s: dict, lag_s: float = LAG_PRIOR_S, rho: float | None = None, glitch: bool = True) -> dict:
     """Frames with their labels, computed from the raw recording.
 
     Fixation, validation, head and drift frames are labelled with the target of their trial (the window
     after the eye landed); pursuit frames with the target `lag_s` earlier. A frame is `usable` when it is
     in the window of an accepted trial, has a face, is outside the blink mask and is no glitch.
+    `rho` (default: the session's) and `glitch` change only which frames are `usable`: they are the recipe knobs of the
+    training experiments (rho = -1 and glitch = False keep every frame of an accepted trial).
     Returns t, X (n, 6), extra, Y (n, 2) px, kind, trial (-1 outside any trial), split, usable."""
     t, F = s["frm_t"], s["frm_feat"]
     n = len(t)
@@ -144,7 +146,9 @@ def labelled_frames(s: dict, lag_s: float = LAG_PRIOR_S) -> dict:
     usable = ok & face
     if face.sum() > 6:  # blink and glitch rules need the series of the frames that have a face
         sub = np.flatnonzero(face)
-        clean = ~blink_mask(t[sub], F[sub, _EAR], s["meta"].get("rho", BLINK_RHO)) & glitch_mask(F[sub, :_NF])
+        clean = ~blink_mask(t[sub], F[sub, _EAR], s["meta"].get("rho", BLINK_RHO) if rho is None else rho)
+        if glitch:
+            clean &= glitch_mask(F[sub, :_NF])
         usable[sub] &= clean
     return {"t": t, "X": F[:, :_NF], "extra": F[:, _NF:], "Y": Y, "kind": kind, "trial": trial, "split": split,
             "usable": usable}

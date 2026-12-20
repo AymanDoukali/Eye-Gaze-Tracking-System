@@ -97,3 +97,14 @@ def test_weights_are_rescaled_so_the_penalty_keeps_its_meaning():
     a = Weighted(ridge(1.0), np.ones(40)).fit(X, y).predict(X)
     b = Weighted(ridge(1.0), np.full(40, 0.001)).fit(X, y).predict(X)
     assert np.allclose(a, b)
+
+
+def test_masks_keep_rows_out_of_training_but_the_test_rows_stay_the_same():
+    ds = _dataset()
+    keep = ds.kind != "head"
+    test = np.ones(len(keep), bool)
+    full = repeated_group_cv(lambda g, t: ridge(1.0), ds, ["signal"], 0, seeds=range(1))
+    cut = repeated_group_cv(lambda g, t: ridge(1.0), ds, ["signal"], 0, seeds=range(1), train_mask=keep, test_mask=test)
+    assert set(cut.group.index) == set(full.group.index)  # head groups are still scored, only never learned from
+    only = repeated_group_cv(lambda g, t: ridge(1.0), ds, ["signal"], 0, seeds=range(1), test_mask=(ds.kind == "head"))
+    assert set(only.kind_of) == {"head"}

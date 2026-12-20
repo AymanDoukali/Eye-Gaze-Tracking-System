@@ -97,7 +97,9 @@ protocol:
   jitter: 0.25                        # random offset of a node, in fractions of the grid step
   val_cells: 4                        # validation points: centres of the cells of a val_cells x val_cells grid (corners + middle)
   min_jump: 0.25                      # distance between two consecutive targets, fraction of the screen diagonal
-  displace_sigma: 4                   # the gaze moved when the mean of 5 frames is this many sigma0 from before
+  sigma0_s: 4.0                       # noise floor measured on the centre dot for this long (2.5 s was short: sigma0 varied 0.0004-0.0016 between sessions)
+  sigma0_min: 0.0008                  # lower bound of sigma0 (iris units): the dispersion of a window never goes below ~0.0012
+  displace_sigma: 4                  # the gaze moved when the mean of 5 frames is this many sigma0 from before
   landing_s: 0.15                     # gaze still this long = the eye landed
   posture_tol_pos: 0.2                # between steps the user puts his face outline on the one of step 1: centre within this many face radii
   posture_tol_scale: 0.05             # ... and size within this share (the head angles are not asked: they follow the gaze, and the screen is looked at in another direction)

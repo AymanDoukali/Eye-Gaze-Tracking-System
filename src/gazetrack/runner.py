@@ -255,7 +255,7 @@ class Runner:
             while True:
                 frame = yield from self._show(View("target", centre, step=0, lines=("Regardez le point",)))
                 t0 = frame.t if t0 is None else t0
-                if frame.t - t0 >= 2.5:
+                if frame.t - t0 >= PROTO["sigma0_s"]:
                     break
             _t, V, ear, face = self._window(t0 + 0.5, frame.t)
             keep = face & (ear > 0.6 * np.nanmedian(ear)) if face.any() else face
@@ -263,7 +263,8 @@ class Runner:
                 break
             yield from self._card(0, "Visage non detecte", ["Placez-vous devant la camera et regardez le point."])
         d = np.diff(V[keep], axis=0)
-        self.sigma = np.maximum(1.4826 * np.median(np.abs(d - np.median(d, axis=0)), axis=0) / np.sqrt(2), 1e-4)
+        # floor: a calm 2 s gave 0.00043 (usual 0.0007-0.0016) while the window noise stays 0.0015-0.0019, so the gate was 2x too strict
+        self.sigma = np.maximum(1.4826 * np.median(np.abs(d - np.median(d, axis=0)), axis=0) / np.sqrt(2), PROTO["sigma0_min"])
         self.centre_vec = np.median(V[keep], axis=0)
         self._posture_outline = self._neutral_outline(20)
         self.gate = FixationGate(self.sigma, self.rho)

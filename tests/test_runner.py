@@ -211,7 +211,7 @@ def test_the_fast_models_never_see_the_history(tmp_path):
 
 
 def test_the_head_step_follows_a_silhouette_and_records_every_pose(tmp_path):
-    _, _, kinds = _drive(tmp_path, True, SimUser(8))
+    _, _, kinds = _drive(tmp_path, True, SimUser(2))
     s = load_session3(tmp_path / "calibration-sim.npz")
     heads = [i for i, k in enumerate(s["trial_kind"]) if k == "head"]
     assert "gauge" in kinds and len(heads) == 4  # left, right, forward, back

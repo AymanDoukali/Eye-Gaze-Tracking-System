@@ -1,0 +1,188 @@
+"""Test bench of the training plan: one axis at a time, groups as the unit, nothing tuned on the test side.
+
+Rows are frames, but the real sample is the group: a trial (fixation, head) or an 8 s block of a sweep
+(pursuit, head pointing, free gaze). Two outer schemes, both leave whole groups out:
+  A  `repeated_group_cv`    K blocked folds (1 s purge around the test frames), repeated over seeds
+  B  `leave_one_kind_out`   one whole protocol held out: the split that exposed head position and mouth variables
+Anything learned (scaler, spline knots, hyper-parameters) is fitted on the training side of each fold:
+`make(group, t)` receives the training rows' groups and times, so `Tuned` can run its own inner CV on them."""
+from __future__ import annotations
+
+import warnings
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import ParameterGrid
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from gazetrack.config import LAG_PRIOR_S, MLFLOW_URI, PURGE_S
+from gazetrack.features import axis_features
+from gazetrack.session import SWEEP_KINDS, grouped_folds, labelled_frames, load_session3
+
+KINDS = ("fixation", "head", "head_pointing", "free_gaze", "pursuit")  # protocols of the training split
+BLOCK_S = 8.0  # sweeps are cut in blocks of this many seconds (the convention of session.fit_session)
+MLFLOW_BENCH_EXPERIMENT = "gazetrack-training"
+
+
+@dataclass
+class Dataset:
+    """Train frames of one session (usable, split "train"), with every candidate variable by name."""
+    feat: dict[str, np.ndarray]
+    y: np.ndarray       # (n, 2) target px
+    t: np.ndarray       # (n,) seconds
+    group: np.ndarray   # (n,) trial id, or 100000 * (sweep index + 1) + block for sweeps
+    kind: np.ndarray    # (n,) protocol
+    screen: np.ndarray  # (2,) px
+
+    def X(self, names) -> np.ndarray:
+        return np.column_stack([self.feat[n] for n in names])
+
+
+def load_dataset(path, lag_s: float = LAG_PRIOR_S) -> Dataset:
+    from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES
+
+    s = load_session3(path)
+    lf = labelled_frames(s, lag_s)
+    m = lf["usable"] & (lf["split"] == "train")
+    F = np.c_[lf["X"], lf["extra"]]
+    feat = {n: F[m, j] for j, n in enumerate((*FEATURE_NAMES, *EXTRA_NAMES))}
+    face = np.flatnonzero(m)
+    feat.update({k: v for k, v in axis_features(s["frm_points"][face], s["frm_pose"][face], feat["ear"]).items() if k != "ear"})
+    t, kind = lf["t"][m], lf["kind"][m]
+    group = lf["trial"][m].copy()
+    for j, k in enumerate(SWEEP_KINDS):
+        sw = kind == k
+        if sw.any():
+            group[sw] = 100000 * (j + 1) + ((t[sw] - t[sw].min()) // BLOCK_S).astype(int)
+    return Dataset(feat, lf["Y"][m], t, group, kind, s["S"])
+
+
+def ridge(alpha: float = 1.0):
+    return make_pipeline(StandardScaler(), Ridge(alpha=alpha))
+
+
+class Tuned:
+    """Picks the hyper-parameters by an inner blocked CV on its own training rows, then refits.
+
+    `grid` is listed from the simplest to the most complex configuration (ParameterGrid order). With
+    `one_se` the simplest configuration within one standard error of the best is kept: fewer arbitrary
+    choices on ~40 groups. The inner score is the mean over folds of the median absolute error."""
+
+    def __init__(self, make_estimator, grid: dict, group, t, k: int = 5, one_se: bool = True, seed: int = 0):
+        self.make_estimator, self.grid, self.group, self.t = make_estimator, grid, group, t
+        self.k, self.one_se, self.seed = k, one_se, seed
+
+    def fit(self, X, y):
+        configs = list(ParameterGrid(self.grid))
+        folds = grouped_folds(self.group, self.t, k=self.k, seed=self.seed)
+        scores = np.array([[np.median(abs(self.make_estimator(**c).fit(X[tr], y[tr]).predict(X[te]) - y[te]))
+                            for tr, te in folds] for c in configs])
+        mean, se = scores.mean(1), scores.std(1) / np.sqrt(scores.shape[1])
+        best = int(mean.argmin())
+        self.best_ = next(i for i in range(len(configs)) if mean[i] <= mean[best] + (se[best] if self.one_se else 0))
+        self.params_ = configs[self.best_]
+        self.model_ = self.make_estimator(**self.params_).fit(X, y)
+        return self
+
+    def predict(self, X):
+        return self.model_.predict(X)
+
+
+@dataclass
+class Result:
+    """Held-out errors (px, one axis)."""
+    group: pd.Series        # median |error| of each group (averaged over the repeats), indexed by group id
+    kind_of: pd.Series      # protocol of each group
+    kind_frames: pd.Series  # median |error| over all the frames of each held-out protocol (scheme B only)
+
+    @property
+    def essai(self) -> float:
+        return float(self.group.median())
+
+    @property
+    def p90(self) -> float:
+        return float(self.group.quantile(0.9))
+
+    @property
+    def fixation(self) -> float:
+        return float(self.group[self.kind_of == "fixation"].median())
+
+    def by_kind(self) -> pd.Series:
+        return self.group.groupby(self.kind_of).median()
+
+    def summary(self) -> dict:
+        return {"essai": self.essai, "p90": self.p90, "fixation": self.fixation,
+                **{f"kind_{k}": v for k, v in self.by_kind().items()}}
+
+
+def _fit_predict(make, ds: Dataset, X, yn, tr, te, axis):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = make(ds.group[tr], ds.t[tr]).fit(X[tr], yn[tr])
+        return model.predict(X[te]) * ds.screen[axis]
+
+
+def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=range(5)) -> Result:
+    """Scheme A. Each group is tested once per seed; its errors are averaged over the seeds."""
+    X, yn = ds.X(names), ds.y[:, axis] / ds.screen[axis]
+    per_seed = []
+    for seed in seeds:
+        err = np.full(len(X), np.nan)
+        for tr, te in grouped_folds(ds.group, ds.t, k=k, purge_s=PURGE_S, seed=seed):
+            err[te] = abs(_fit_predict(make, ds, X, yn, tr, te, axis) - ds.y[te, axis])
+        per_seed.append(pd.Series(err).groupby(ds.group).median())
+    g = pd.concat(per_seed, axis=1).mean(axis=1)
+    kind_of = pd.Series(ds.kind).groupby(ds.group).first().loc[g.index]
+    return Result(g, kind_of, pd.Series(dtype=float))
+
+
+def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS) -> Result:
+    """Scheme B. Train on every other protocol, test on the one held out (no purge needed: no shared time)."""
+    X, yn = ds.X(names), ds.y[:, axis] / ds.screen[axis]
+    err = np.full(len(X), np.nan)
+    for k in kinds:
+        te = np.flatnonzero(ds.kind == k)
+        if len(te):
+            err[te] = abs(_fit_predict(make, ds, X, yn, np.flatnonzero(ds.kind != k), te, axis) - ds.y[te, axis])
+    ok = ~np.isnan(err)
+    g = pd.Series(err[ok]).groupby(ds.group[ok]).median()
+    kind_of = pd.Series(ds.kind[ok]).groupby(ds.group[ok]).first().loc[g.index]
+    return Result(g, kind_of, pd.Series(err[ok]).groupby(ds.kind[ok]).median())
+
+
+def paired_delta(a: Result, b: Result, B: int = 5000, seed: int = 0):
+    """Median over groups of (b - a) with a 90 % bootstrap interval (groups resampled together). Negative: b is better."""
+    d = (b.group - a.group).dropna().to_numpy()
+    idx = np.random.default_rng(seed).integers(0, len(d), (B, len(d)))
+    lo, hi = np.percentile(np.median(d[idx], axis=1), [5, 95])
+    return float(np.median(d)), float(lo), float(hi)
+
+
+def veto(a: Result, b: Result, rel: float = 0.25, px: float = 30.0) -> list[str]:
+    """Protocols (scheme B results) where b is worse than a by more than `rel` and `px`: the extrapolation failures."""
+    return [k for k in a.kind_frames.index if b.kind_frames[k] - a.kind_frames[k] > max(px, rel * a.kind_frames[k])]
+
+
+def adopt(a: Result, b: Result, a_b: Result, b_b: Result) -> dict:
+    """The adoption rule of the plan for candidate b against reference a: results of scheme A (a, b) and B (a_b, b_b)."""
+    delta, lo, hi = paired_delta(a, b)
+    vetoed = veto(a_b, b_b)
+    return {"delta": delta, "lo": lo, "hi": hi, "veto": vetoed, "p90_ok": b.p90 <= a.p90,
+            "adopt": hi < 0 and not vetoed and b.p90 <= a.p90}
+
+
+def log_run(name: str, params: dict, metrics: dict, tags: dict | None = None) -> None:
+    """One MLflow run per configuration tested; tracking is optional (never blocks an experiment)."""
+    try:
+        import mlflow
+
+        mlflow.set_tracking_uri(MLFLOW_URI)
+        mlflow.set_experiment(MLFLOW_BENCH_EXPERIMENT)
+        with mlflow.start_run(run_name=name, tags=tags or {}):
+            mlflow.log_params({k: str(v) for k, v in params.items()})
+            mlflow.log_metrics({k: float(v) for k, v in metrics.items() if np.isfinite(v)})
+    except Exception as exc:  # noqa: BLE001
+        print(f"MLflow logging skipped: {exc}")

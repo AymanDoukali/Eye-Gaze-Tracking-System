@@ -1,9 +1,10 @@
 import numpy as np
 
 from gazetrack.protocol import (
+    GUIDE_POSES,
     FastModel,
     FixationGate,
-    HeadGauge,
+    HeadGuide,
     SweepPath,
     TrialQueue,
     head_compensation,
@@ -203,12 +204,33 @@ def test_lag_diagnostic_with_no_usable_frame_returns_nan():
     assert np.isnan(d["lag_s"]) and np.isnan(d["iqr_s"])
 
 
-def test_head_gauge_and_compensation():
-    g = HeadGauge([0.0, 0.0])
-    for a in np.linspace(0, 2 * np.pi, 40, endpoint=False):
-        g.update(np.r_[np.zeros(4), 0.1 * np.cos(a), 0.1 * np.sin(a)])
-    assert g.done
-    assert not HeadGauge([0, 0]).update(np.r_[np.zeros(4), 0.01, 0.0]).any()  # a tremor lights nothing
+def _oval(c=(640.0, 360.0), r=120.0):
+    a = np.linspace(0, 2 * np.pi, 36, endpoint=False)
+    return np.c_[c[0] + r * np.cos(a), c[1] + r * np.sin(a)]
+
+
+def test_head_guide_matches_the_pose_after_the_hold_and_not_before():
+    ref = _oval()
+    poses = {name: (dx, sc) for name, _label, dx, sc in GUIDE_POSES}
+    assert set(poses) == {"left", "right", "forward", "back"}
+    for dx, sc in poses.values():
+        g = HeadGuide(ref, dx, sc)
+        assert not g.update(0.0, ref) and not g.done  # still in the neutral posture: not matched
+        live = g.ghost  # the user sits exactly on the ghost
+        assert g.update(1.0, live) and not g.done  # matched, but the hold has just started
+        assert g.update(1.0 + 1.3, live) and g.done and g.held >= 1.2
+    left, right, fwd, back = (HeadGuide(ref, *poses[n]) for n in ("left", "right", "forward", "back"))
+    assert left.ghost[:, 0].mean() < ref[:, 0].mean() < right.ghost[:, 0].mean()  # left = left of the screen, in the mirror
+    assert HeadGuide._radius(fwd.ghost) > HeadGuide._radius(ref) > HeadGuide._radius(back.ghost)
+    g = HeadGuide(ref, 1.0, 0.0)  # a lost match restarts the hold; no face = not matched
+    g.update(0.0, g.ghost), g.update(0.8, g.ghost)
+    assert not g.update(0.9, None) and g.held == 0.0
+    g.update(1.0, g.ghost)
+    assert not g.update(1.3, ref) and not g.done
+    assert not g.update(2.0, _oval((640 + g.shift, 360), 100.0))  # the right place but too far from the camera
+
+
+def test_head_compensation_tells_eyes_that_counter_rotate_from_eyes_that_follow():
     rng = np.random.default_rng(0)
     head = rng.normal(size=(100, 2))
     comp = np.c_[-head[:, 0], -head[:, 1], -head[:, 0], -head[:, 1], head] + rng.normal(scale=0.2, size=(100, 6))

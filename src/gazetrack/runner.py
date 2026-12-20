@@ -27,9 +27,11 @@ from gazetrack.config import (
 from gazetrack.features import EXTRA_NAMES, blink_mask
 from gazetrack.protocol import (
     EYE,
+    FACE_OVAL,
+    GUIDE_POSES,
     FastModel,
     FixationGate,
-    HeadGauge,
+    HeadGuide,
     SweepPath,
     Target,
     TrialQueue,
@@ -68,7 +70,7 @@ class View:
     lines: tuple = ()
     step: int = 0               # 0..4
     progress: float = 0.0       # 0..1 in the session
-    gauge: object = None        # (8,) bool: head sectors reached
+    guide: object = None        # step 2: (ghost outline, live outline or None, matched), screen px around the dot
     checks: list = field(default_factory=list)  # prep: (label, ok, hint)
     block: str = ""             # sweep blocks: pursuit | head_pointing | free_gaze (what the user must do)
 
@@ -118,8 +120,9 @@ class Runner:
         self._head_frames: list = []         # (frames, xy) of the accepted head trials
         self._iris_std: float | None = None  # horizontal std of the iris in the pursuit: reference for "iris fixed"
         self._fps_t: list = []
-        self._recent: deque = deque(maxlen=30)  # (vector, extra) of the latest frames with a face: the posture
-        self._posture_ref = None                # [fwd_x, fwd_y, tx, ty, eye width] of the preparation
+        self._recent: deque = deque(maxlen=30)  # (vector, extra, face outline) of the latest frames with a face: the posture
+        self._posture_ref = None                # [fwd_x, fwd_y, tx, ty, eye width]: the preparation, then the median of step 1
+        self._step1_posture: list = []          # the posture of every recorded frame of step 1: the later steps go back to it
         self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
 
@@ -132,7 +135,9 @@ class Runner:
             self.rec.add_frame(frame.t, frame.idx, f)
         self._hist.append((frame.t, f.vector if f else None, f.ear if f else np.nan, f is not None))
         if f:
-            self._recent.append((f.vector, f.extra))
+            self._recent.append((f.vector, f.extra, np.asarray(f.raw.points)[list(FACE_OVAL), :2] if f.raw is not None else None))
+            if self.recording and self._step == 1:
+                self._step1_posture.append(self._posture_of(f.vector, f.extra))
         if view.target is not None:
             self.rec.add_stim(frame.t, self._step, self._trial, *view.target)
 
@@ -169,8 +174,17 @@ class Runner:
         r = list(self._recent)[-n:]
         if len(r) < n // 2 or self._lost_since is not None:
             return None
-        V, E = np.array([v for v, _ in r]), np.array([e for _, e in r])
-        return np.r_[np.median(V[:, 4:6], axis=0), np.median(E[:, 1:3], axis=0), np.median(E[:, 4:6].mean(axis=1))]
+        return np.median([self._posture_of(v, e) for v, e, _ in r], axis=0)
+
+    @staticmethod
+    def _posture_of(vector, extra):
+        """[fwd_x, fwd_y, tx, ty, eye width px] of one frame."""
+        return np.r_[np.asarray(vector)[4:6], np.asarray(extra)[1:3], np.mean(np.asarray(extra)[4:6])]
+
+    def _neutral_outline(self, n: int = 10):
+        """Median face outline of the last `n` frames (camera px), None when there is no face."""
+        ov = [o for _, _, o in list(self._recent)[-n:] if o is not None]
+        return np.median(ov, axis=0) if len(ov) >= n // 2 and self._lost_since is None else None
 
     @property
     def fps(self) -> float:
@@ -201,7 +215,9 @@ class Runner:
         try:
             yield from self._prep()
             yield from self._fixations()
-            self.rec.save(rho=self.rho, sigma0=self.sigma.tolist())
+            if len(self._step1_posture) >= 30:  # the head tilts during step 1 (head_y 0.16 -> 0.12): go back to where the points were taken
+                self._posture_ref = np.median(self._step1_posture, axis=0)
+            self.rec.save(rho=self.rho, sigma0=self.sigma.tolist(), posture_ref=None if self._posture_ref is None else self._posture_ref.tolist())
             yield from self._posture(2)
             yield from self._heads()
             self.rec.save()
@@ -406,54 +422,55 @@ class Runner:
 
     # ---- step 2: head moves, eyes fixed
     def _heads(self):
+        """Eyes on a fixed dot, head moved by a silhouette to follow: the user's own face outline in the posture of
+        step 1 (the model, thick line) and the live outline (thin). Left, right, forward, back: the range of real use,
+        slowly, so the frames stay clean (the old nose circles went 30 degrees wide and lost 56 % of their frames)."""
         w, h = self.screen
-        spots = [(0.5, 0.5)] if self.quick else [(0.5, 0.5), (0.5, 0.1), (0.5, 0.9), (0.1, 0.5), (0.9, 0.5)]
-        yield from self._card(2, "Etape 2 - Tete", ["Gardez les yeux sur le point,", "dessinez un cercle avec le nez."])
+        yield from self._card(2, "Etape 2 - Tete", ["Gardez les yeux sur le point.", "Alignez votre silhouette (trait fin) sur le modele",
+                                                    "(trait epais) : penchez-vous, reculez."])
+        ref = self._neutral_outline()
+        if ref is None:
+            self.rec.add_event(self._hist[-1][0], "head_guide_skipped", "no face")
+            return
+        spots = [(0.5, 0.5)] if self.quick else [(0.5, 0.5), (0.5, 0.82)]
         for k, (fx, fy) in enumerate(spots):
-            self._frac = 0.35 + 0.15 * k / len(spots)
-            yield from self._head_trial((fx * w, fy * h), gauge=True, max_s=8.0)
-        if not self.quick:
-            yield from self._card(2, "Etape 2 - Tete", ["Yeux sur le point : penchez-vous a gauche puis a droite."])
-            yield from self._head_trial((w / 2, h / 2), gauge=False, max_s=5.0)
-            yield from self._card(2, "Etape 2 - Tete", ["Yeux sur le point : avancez puis reculez lentement."])
-            yield from self._head_trial((w / 2, h / 2), gauge=False, max_s=5.0)
+            for i, (_name, label, dx, scale) in enumerate(GUIDE_POSES):
+                self._frac = 0.35 + 0.15 * (k * len(GUIDE_POSES) + i) / (len(spots) * len(GUIDE_POSES))
+                yield from self._head_trial((fx * w, fy * h), HeadGuide(ref, dx, scale), label)
 
-    def _head_trial(self, pos, gauge: bool, max_s: float):
+    def _head_trial(self, pos, guide: HeadGuide, label: str):
         tid = self._new_trial()
         self._paused = False
-        t0, g = None, None
+        t0, live = None, None
+        at = np.asarray(pos) - guide.c0  # camera px -> screen px: the neutral face centre sits on the dot
         while True:
-            lit = g.lit if g else None
-            frame = yield from self._show(View("gauge", pos, step=2, progress=self._frac, gauge=lit,
-                                               lines=("Cercle avec le nez" if gauge else "Gardez les yeux sur le point",)))
+            view = View("gauge", pos, ring=min(guide.held / PROTO["guide_hold_s"], 1.0), step=2, progress=self._frac,
+                        guide=(guide.ghost + at, None if live is None else live + at, guide.matched), lines=(label, "Yeux sur le point"))
+            frame = yield from self._show(view)
             if self._paused:
-                self._paused, t0, g = False, None, None
+                self._paused, t0, live = False, None, None  # the pose stays: the user comes back to it
                 continue
             t0 = frame.t if t0 is None else t0
-            if gauge and g is None and frame.t - t0 >= 0.5 and frame.feats is not None:
-                base = np.median([x[1][4:6] for x in self._hist if x[3] and t0 <= x[0]], axis=0)
-                g = HeadGauge(base)
-            if g is not None and frame.feats is not None:
-                g.update(frame.feats.vector)
-            if frame.t - t0 >= max_s or (g is not None and g.done and frame.t - t0 > 2.0):
+            live = self._recent[-1][2] if frame.feats is not None and self._recent else None
+            guide.update(frame.t, live)
+            if guide.done or frame.t - t0 >= PROTO["guide_max_s"]:
                 break
         tw, V, ew, face = self._window(t0 + 0.5, frame.t)
         reasons = []
         if face.mean() < PROTO["min_valid"]:
             reasons.append("face_missing")
-        corr = head_compensation(V[face]) if gauge and face.sum() > 10 else np.nan
-        if gauge and face.sum() > 10 and V[face][:, 4].std() < PROTO["head_min_std"]:
-            reasons.append("head_not_moved")  # no horizontal head motion: nothing to check or learn here
-        elif corr > PROTO["head_corr"]:
+        # the iris must counter-rotate when the head turns; with a sideways lean the head hardly turns: nothing to check
+        corr = head_compensation(V[face]) if face.sum() > 10 else np.nan
+        if corr > PROTO["head_corr"]:
             reasons.append("eyes_followed_head")
-        if not reasons and gauge:  # frames for the iris + head model: the target is constant, the head varies
+        if not reasons:  # frames for the iris + head model: the target is constant, the head varies
             blinking = np.zeros(len(face), bool)
             if face.sum() > 6:
                 blinking[face] = blink_mask(tw[face], ew[face], self.rho)
             self._head_frames.append((V[face & ~blinking][::3], pos))
         self.rec.add_trial(id=tid, step=2, kind="head", split="train", tx=pos[0], ty=pos[1], attempt=1, t_appear=t0,
                            t_win0=t0 + 0.5, t_win1=frame.t, status="ok" if not reasons else "suspect",
-                           reasons=",".join(reasons) + (f" corr={corr:.2f}" if not np.isnan(corr) else ""))
+                           reasons=",".join(reasons + ([] if guide.done else ["pose_not_reached"])) + (f" corr={corr:.2f}" if not np.isnan(corr) else ""))
 
     # ---- step 3: pursuit (head still), step 4: head free (iris fixed in the eye, then iris free)
     def _build_head_model(self):

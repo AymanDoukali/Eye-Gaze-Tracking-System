@@ -324,23 +324,47 @@ def posture_checks(ref, now) -> list:
 
 
 # ---------------------------------------------------------------- head trials
-class HeadGauge:
-    """8 sectors around the target: a sector lights when the head's forward axis has moved at least
-    head_amp from its start in that direction. The trial ends when all are lit (or after a time limit)."""
+# MediaPipe's face-oval landmarks in drawing order: the head silhouette of the guide.
+FACE_OVAL = (10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149,
+             150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109)
+# (name, instruction, shift in face radii (+ = to the user's right on the mirrored screen), size ratio): the poses of step 2.
+GUIDE_POSES = (("left", "Penchez-vous a gauche", -1.0, 0.0), ("right", "Penchez-vous a droite", 1.0, 0.0),
+               ("forward", "Penchez-vous vers l'ecran", 0.0, 1.0), ("back", "Reculez", 0.0, -1.0))
 
-    def __init__(self, base_xy):
-        self.base = np.asarray(base_xy, float)
-        self.lit = np.zeros(8, bool)
 
-    def update(self, vec) -> np.ndarray:
-        off = np.asarray(vec, float)[4:6] - self.base
-        if np.hypot(*off) >= PROTO["head_amp"]:
-            self.lit[int((np.arctan2(off[1], off[0]) + np.pi) / (2 * np.pi) * 8) % 8] = True
-        return self.lit
+class HeadGuide:
+    """Silhouette to follow. The reference is the user's own face outline (36 landmarks, camera image px) in the posture
+    of the first step; the ghost is that outline moved sideways (`dx` x the face radius x guide_shift) or scaled
+    (1 + `scale` x guide_scale). `update` says whether the live outline sits on the ghost; once it has for
+    guide_hold_s the pose is `done`. Position and size of the outline come from the 36 points, which are steadier than the
+    head angles (0.3 % of the size over 1.5 s on a real session), so a tight tolerance is fair."""
+
+    def __init__(self, ref, dx: float, scale: float):
+        self.ref = np.asarray(ref, float)
+        self.c0, self.r0 = self.ref.mean(axis=0), self._radius(self.ref)
+        self.shift = dx * PROTO["guide_shift"] * self.r0
+        self.ratio = 1.0 + scale * PROTO["guide_scale"]
+        self.matched, self.held, self.done, self._since = False, 0.0, False, None
+
+    @staticmethod
+    def _radius(oval) -> float:
+        return float(np.linalg.norm(oval - oval.mean(axis=0), axis=1).mean())
 
     @property
-    def done(self) -> bool:
-        return bool(self.lit.all())
+    def ghost(self) -> np.ndarray:
+        return self.c0 + self.ratio * (self.ref - self.c0) + [self.shift, 0.0]
+
+    def update(self, t: float, oval) -> bool:
+        """`oval`: live outline (36, 2) in the same image px, None when there is no face."""
+        ok = False
+        if oval is not None:
+            oval = np.asarray(oval, float)
+            off = np.hypot(*(oval.mean(axis=0) - self.c0 - [self.shift, 0.0])) / self.r0
+            ok = off < PROTO["guide_tol_pos"] and abs(self._radius(oval) / self.r0 - self.ratio) < PROTO["guide_tol_scale"]
+        self._since = (t if self._since is None else self._since) if ok else None
+        self.matched, self.held = ok, 0.0 if self._since is None else t - self._since
+        self.done = self.done or self.held >= PROTO["guide_hold_s"]
+        return ok
 
 
 def head_compensation(V: np.ndarray) -> float:

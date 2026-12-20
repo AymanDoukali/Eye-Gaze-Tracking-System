@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from gazetrack.protocol import FACE_OVAL
 from gazetrack.runner import Frame, Runner
 from gazetrack.session import SessionRecorder, labelled_frames, load_session3
 
@@ -12,17 +13,19 @@ DT = 1 / 30
 
 
 class SimUser:
-    """Looks at the target 0.25 s after it moves (0.12 s behind it during the pursuit), moves the head when
-    the gauge is shown, blinks every few seconds and when the dot turns blue. Features are a linear
-    function of the gaze (iris) and head, plus noise, like the real ones."""
+    """Looks at the target 0.25 s after it moves (0.12 s behind it during the pursuit), sits on the head silhouette
+    when it is shown, blinks every few seconds and when the dot turns blue. Features are a linear
+    function of the gaze (iris) and head, plus noise, like the real ones. `tilt`: the head leans this much
+    (forward axis y) from the first step on, not during the preparation."""
 
-    def __init__(self, seed=0, face_lost_at=None):
+    def __init__(self, seed=0, face_lost_at=None, tilt=0.0):
         self.rng = np.random.default_rng(seed)
         self.g = np.array(SCREEN, float) / 2
         self.seen, self.target, self.t, self.idx = deque(maxlen=60), None, 100.0, 0
         self.blink_until, self.next_blink, self.offset = -1.0, 103.0, np.zeros(2)
         self.face_lost_at = face_lost_at
         self.head = np.zeros(2)
+        self.tilt = tilt
 
     def _gaze(self, view):
         if view.target is not None:
@@ -49,6 +52,8 @@ class SimUser:
             self.head = share * np.array([1.34 * (g[0] / SCREEN[0] - 0.5), 1.25 * (g[1] / SCREEN[1] - 0.5)]) + self.rng.normal(scale=0.003, size=2)
         else:
             self.head = self.rng.normal(scale=0.003, size=2)
+        if view.step >= 1:
+            self.head = self.head + [0.0, self.tilt]
         if view.cue and self.blink_until < self.t - 1:
             self.blink_until = self.t + 0.25
         if self.t > self.next_blink:
@@ -64,7 +69,13 @@ class SimUser:
         if blink:
             vec[:4] += self.rng.normal(scale=0.01, size=4)  # the iris landmarks are garbage while the lid moves
         extra = np.array([0, 0, 0, 40, 45, 45, ear])
-        raw = SimpleNamespace(points=np.zeros((478, 3)), pose=np.eye(4), blendshapes=None)
+        a = np.linspace(0, 2 * np.pi, len(FACE_OVAL), endpoint=False)
+        oval = np.array([640.0, 360.0]) + 120.0 * np.c_[np.cos(a), np.sin(a)]  # the face outline, in the camera image
+        if view.kind == "gauge" and view.guide is not None:  # sits on the model silhouette: screen px back to camera px
+            oval = view.guide[0] - np.array(view.target) + [640.0, 360.0]
+        points = np.zeros((478, 3))
+        points[list(FACE_OVAL), :2] = oval + self.rng.normal(scale=0.3, size=oval.shape)
+        raw = SimpleNamespace(points=points, pose=np.eye(4), blendshapes=None)
         return Frame(self.t, self.idx, SimpleNamespace(vector=vec, extra=extra, ear=ear, raw=raw), key, 120.0)
 
 
@@ -198,3 +209,38 @@ def test_the_fast_models_never_see_the_history(tmp_path):
     rng = np.random.default_rng(0)
     junk = (rng.normal(size=(500, 6)), rng.uniform(0, 1000, size=(500, 2)))  # nothing like this session
     assert r_px(None, "calibration-a.npz") == r_px(junk, "calibration-b.npz")
+
+
+def test_the_head_step_follows_a_silhouette_and_records_every_pose(tmp_path):
+    _, _, kinds = _drive(tmp_path, True, SimUser(8))
+    s = load_session3(tmp_path / "calibration-sim.npz")
+    heads = [i for i, k in enumerate(s["trial_kind"]) if k == "head"]
+    assert "gauge" in kinds and len(heads) == 4  # left, right, forward, back
+    assert all(s["trial_status"][i] == "ok" and "pose_not_reached" not in s["trial_reasons"][i] for i in heads)
+    lf = labelled_frames(s)
+    assert (lf["usable"] & (lf["kind"] == "head")).sum() > 20  # the frames of the poses train the model
+
+
+def test_a_user_who_never_reaches_the_pose_still_gives_the_frames_but_it_is_noted(tmp_path):
+    user = SimUser(9)
+    orig = user.frame
+
+    def frame(view):  # ignores the silhouette: stays in the neutral posture
+        if view.kind == "gauge":
+            view.guide = None
+        return orig(view)
+
+    user.frame = frame
+    _drive(tmp_path, True, user)
+    s = load_session3(tmp_path / "calibration-sim.npz")
+    heads = [i for i, k in enumerate(s["trial_kind"]) if k == "head"]
+    assert heads and all("pose_not_reached" in s["trial_reasons"][i] for i in heads)
+
+
+def test_later_steps_go_back_to_the_posture_of_step_one_not_the_preparation(tmp_path):
+    """Real session: the head tilted during step 1 (head_y 0.16 -> 0.12) and the posture screens sent the user back to 0.16."""
+    runner, _, _ = _drive(tmp_path, True, SimUser(9, tilt=0.05))
+    s = load_session3(tmp_path / "calibration-sim.npz")
+    assert abs(runner._posture_ref[1] - 0.05) < 0.01 and abs(s["meta"]["posture_ref"][1] - 0.05) < 0.01
+    waits = [float(d.split("wait=")[1]) for n, d in zip(s["evt_name"], s["evt_detail"], strict=True) if n == "posture"]
+    assert len(waits) == 4 and max(waits) < 5  # the user already sits as in step 1: the screens go on by themselves

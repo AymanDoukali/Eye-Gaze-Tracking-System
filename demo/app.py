@@ -65,10 +65,11 @@ def draw(view, screen, preview, result=None):
     w, h = screen
     canvas = np.full((h, w, 3), GREY, np.uint8)
     if view.kind in ("target", "gauge"):
-        if view.gauge is not None:  # 8 sectors around the target, lit when the head went that way
-            x, y = int(view.target[0]), int(view.target[1])
-            for k, lit in enumerate(view.gauge):
-                cv2.ellipse(canvas, (x, y), (70, 70), 0, k * 45 + 3, k * 45 + 42, (0, 200, 0) if lit else (90, 90, 90), 8)
+        if view.guide is not None:  # step 2: the model silhouette (thick, green once matched) and the live one (thin) around the dot
+            ghost, live, matched = view.guide
+            cv2.polylines(canvas, [ghost.astype(np.int32)], True, (0, 200, 0) if matched else (255, 255, 255), 6)
+            if live is not None:
+                cv2.polylines(canvas, [live.astype(np.int32)], True, (255, 130, 0), 2)
         target(canvas, view.target, view.ring, view.cue)
         text(canvas, view.lines, y0=50, scale=0.8)
     elif view.kind in ("prep", "pause") and preview is not None:

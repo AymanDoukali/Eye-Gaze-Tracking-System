@@ -114,7 +114,12 @@ protocol:
   r_min_frac: 0.12
   r_max_frac: 0.3                     # with 9 noisy anchors the LOO residual is huge (corners are extrapolated): R must stay a real filter
   max_retries: 2
-  head_amp: 0.06                      # head forward-axis offset that lights a sector of the head gauge (~3.5 degrees)
+  guide_shift: 0.45                   # step 2, silhouette to follow: sideways pose = this many face radii (~3 cm: the head range of real use)
+  guide_scale: 0.10                   # ... forward / back pose = outline 10 % bigger / smaller (distance to the camera)
+  guide_tol_pos: 0.15                 # the outline centre may be this many face radii off the ghost
+  guide_tol_scale: 0.035              # ... and its size this share off (the outline is steady to 0.3 % over 1.5 s)
+  guide_hold_s: 1.2                   # matched this long = pose done
+  guide_max_s: 10                     # a pose that is not reached goes on after this long
   head_corr: -0.5                     # head trial is good when the iris counter-rotates horizontally: correlation under this
   head_min_std: 0.02                  # the head must have moved this much (std of its forward axis) for the trial to count
   sweep_min_px: 350

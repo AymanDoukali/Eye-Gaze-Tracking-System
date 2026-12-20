@@ -97,6 +97,10 @@ class GazeModel:
         pred = self.pipeline.predict(np.atleast_2d(X)) * scale
         return np.clip(pred, 0, scale - 1)
 
+    def predict_frame(self, feats, frame=None) -> np.ndarray:
+        """Live entry point: `feats` is a features.Features, `frame` the camera image (some models need more than the 6 variables)."""
+        return self.predict(feats.vector)
+
     def is_blink(self, ear: float, y_px: float, head_pitch: float) -> bool:
         """EAR under rho x what an open eye shows at this gaze height and head pitch. `y_px` is the last
         valid estimate: the current frame's own gaze is unusable while the lid moves."""

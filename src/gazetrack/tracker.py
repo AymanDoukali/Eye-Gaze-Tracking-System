@@ -69,7 +69,7 @@ class GazeTracker:
         if feats.blinking or now < self._blink_until:
             feats.blinking = True
             return GazeEstimate(self._last.x, self._last.y, True, self._last.ellipse) if self._last else None
-        x, y = self._filter(self.model.predict(feats.vector)[0], now)
+        x, y = self._filter(self.model.predict_frame(feats, frame)[0], now)
         self._last = GazeEstimate(float(x), float(y), False, self.model.ellipse())
         return self._last
 

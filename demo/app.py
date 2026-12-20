@@ -1,22 +1,27 @@
-"""Full-screen demo: calibrate, then show a live gaze dot. Run: uv run python demo/app.py
+"""Full-screen demo. Run: uv run python demo/app.py
 
-One command. A profile without earlier session (or `--full`) gets the complete calibration (~3.5 min),
-otherwise the quick one (~1.5 min). `--user NAME` keeps one person's sessions and model in data/NAME/.
-Every session is saved raw: schema-3 `.npz` + the video of all captured frames (see gazetrack/session.py).
+A menu opens with the session: complete calibration (~3.5 min), quick calibration (~1.5 min, needs an earlier complete
+one on this screen) or demo. A calibration is followed by the live gaze dot; the demo asks which model configuration
+x and y use (trained on the profile's last complete session), then shows the live dot. `--user NAME` keeps one person's
+sessions and model in data/NAME/. Every session is saved raw: schema-3 `.npz` + the video of all captured frames
+(see gazetrack/session.py).
 """
 import argparse
 import ctypes
 import glob
 import hashlib
 import subprocess
+import threading
 import time
 from datetime import datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
 from screeninfo import get_monitors
 
 from gazetrack import GazeModel, GazeTracker
+from gazetrack.axis_model import CONFIGS, DEFAULT, PerAxisModel, l2cs_missing
 from gazetrack.camera import Webcam
 from gazetrack.camera_tune import tune
 from gazetrack.config import (
@@ -40,12 +45,14 @@ GREY = 118
 EAR_CM = 3.0  # corner-to-corner width of an eye, to estimate the distance from the camera
 
 
-def text(canvas, lines, y0=None, color=(255, 255, 255), scale=0.9, step=45):
+def text(canvas, lines, y0=None, color=(255, 255, 255), scale=0.9, step=45, cx=None):
+    """Lines centred on column `cx` (default: the middle of the canvas)."""
     h, w = canvas.shape[:2]
+    cx = w // 2 if cx is None else cx
     y = y0 if y0 is not None else h // 2 - step // 2 * len(lines)
     for line in lines:
         size = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0]
-        cv2.putText(canvas, line, ((w - size[0]) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2)
+        cv2.putText(canvas, line, (cx - size[0] // 2, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2)
         y += step
 
 
@@ -146,14 +153,20 @@ def log_to_mlflow(path, params, metrics):
         print(f"MLflow logging skipped: {exc}")
 
 
-def last_session_value(folder, screen, key):
-    """`key` of the meta of the latest complete session of this profile on this screen, or None."""
+def last_session(folder, screen, mode=None):
+    """(path, meta) of the latest complete session of this profile on this screen (of `mode` if given), or None."""
     for path in sorted(glob.glob(str(folder / "calibration-*.npz")), reverse=True):
         if is_schema3(path):
             meta = load_session3(path)["meta"]
-            if meta.get("status") == "complet" and list(meta["screen_size"]) == list(screen) and key in meta:
-                return meta[key]
+            if meta.get("status") == "complet" and list(meta["screen_size"]) == list(screen) and mode in (None, meta.get("mode")):
+                return Path(path), meta
     return None
+
+
+def last_session_value(folder, screen, key):
+    """`key` of the meta of the latest complete session of this profile on this screen, or None."""
+    found = last_session(folder, screen)
+    return found[1].get(key) if found else None
 
 
 def tune_camera(cam, tracker, screen):
@@ -227,7 +240,7 @@ def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm, tuning=None)
     return model, res["action"]
 
 
-def live(cam, tracker, screen):
+def live(cam, tracker, screen, label=""):
     last_t, fps = time.monotonic(), 0.0
     while True:
         est = tracker.estimate(cam.read())
@@ -244,20 +257,98 @@ def live(cam, tracker, screen):
                 cv2.addWeighted(zone, 0.5, canvas, 0.5, 0, canvas)
                 cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
             cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
-        text(canvas, [f"FPS {fps:.0f}   r: recalibrer   Echap: quitter"], y0=40)
+        text(canvas, [f"FPS {fps:.0f}   m: menu   Echap: quitter", label], y0=40, scale=0.7, step=32)
         cv2.imshow(WIN, canvas)
         k = cv2.waitKey(1) & 0xFF
         if k == 27:
             return False
-        if k == ord("r"):
+        if k in (ord("m"), ord("r")):
             return True
+
+
+UP, DOWN, LEFT, RIGHT, ENTER, ESC, TAB = 2490368, 2621440, 2424832, 2555904, 13, 27, 9  # cv2.waitKeyEx on Windows
+
+
+def next_enabled(enabled, i, step):
+    """Index of the next enabled entry from `i` in direction `step` (stays on `i` when it is the only one)."""
+    for _ in range(len(enabled)):
+        i = (i + step) % len(enabled)
+        if enabled[i]:
+            return i
+    return i
+
+
+def menu(screen, title, options, notes=(), selected=0):
+    """options: [(label, enabled)]. Up/Down + Enter, or the number. Returns the index, or None on Echap."""
+    enabled = [ok for _, ok in options]
+    selected = selected if enabled[selected] else next_enabled(enabled, selected, 1)
+    while True:
+        canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
+        text(canvas, [title], y0=screen[1] // 4, scale=1.3)
+        for i, (label, ok) in enumerate(options):
+            text(canvas, [f"{'>' if i == selected else ' '} {i + 1}. {label}"], y0=screen[1] // 3 + 70 * i + 40,
+                 color=(255, 255, 255) if i == selected else ((200, 200, 200) if ok else (80, 80, 80)), scale=1.0 if i == selected else 0.9)
+        text(canvas, [*notes, "", "Fleches + Entree, ou le numero   |   Echap : quitter"], y0=screen[1] - 40 * (len(notes) + 2) - 20,
+             color=(220, 220, 220), scale=0.6, step=36)
+        cv2.imshow(WIN, canvas)
+        k = cv2.waitKeyEx(30)
+        if k == ESC:
+            return None
+        if k in (UP, DOWN):
+            selected = next_enabled(enabled, selected, -1 if k == UP else 1)
+        elif k == ENTER:
+            return selected
+        elif ord("1") <= k < ord("1") + len(options) and enabled[k - ord("1")]:
+            return k - ord("1")
+
+
+def choose_configs(screen, keys, notes=()):
+    """Two columns, x and y, each with the model configurations. Left/Right switch column, Up/Down change the
+    configuration, Enter validates. Returns (config of x, config of y), or None on Echap."""
+    pick, side = [keys.index(DEFAULT) if DEFAULT in keys else 0] * 2, 0
+    while True:
+        canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
+        text(canvas, ["Demo : configuration des modeles"], y0=screen[1] // 6, scale=1.2)
+        for col, name in enumerate(("x (horizontal)", "y (vertical)")):
+            cx = screen[0] // 4 + col * screen[0] // 2
+            text(canvas, [name], y0=screen[1] // 3, color=(0, 220, 255) if col == side else (255, 255, 255), scale=1.0, cx=cx)
+            for i, key in enumerate(keys):
+                text(canvas, [f"{'>' if i == pick[col] else ' '} {CONFIGS[key].label}"], y0=screen[1] // 3 + 60 + 50 * i,
+                     color=(255, 255, 255) if i == pick[col] else (190, 190, 190), scale=0.7 if i != pick[col] else 0.75, cx=cx)
+        text(canvas, [*notes, "", "Gauche/Droite : x ou y   |   Haut/Bas : configuration   |   Entree : lancer   |   Echap : retour"],
+             y0=screen[1] - 40 * (len(notes) + 2) - 20, color=(220, 220, 220), scale=0.6, step=36)
+        cv2.imshow(WIN, canvas)
+        k = cv2.waitKeyEx(30)
+        if k == ESC:
+            return None
+        if k in (LEFT, RIGHT, TAB):
+            side = 1 - side
+        elif k in (UP, DOWN):
+            pick[side] = (pick[side] + (-1 if k == UP else 1)) % len(keys)
+        elif k == ENTER:
+            return keys[pick[0]], keys[pick[1]]
+
+
+def train_demo_model(screen, path, config_x, config_y):
+    """PerAxisModel.from_session in a thread, the window keeps pumping events meanwhile. Returns the model."""
+    box = {}
+    worker = threading.Thread(target=lambda: box.update(model=PerAxisModel.from_session(path, config_x, config_y)), daemon=True)
+    worker.start()
+    t0 = time.monotonic()
+    while worker.is_alive():
+        canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
+        text(canvas, ["Entrainement des modeles", f"x : {CONFIGS[config_x].label}", f"y : {CONFIGS[config_y].label}", "",
+                      f"{time.monotonic() - t0:.0f} s"])
+        cv2.imshow(WIN, canvas)
+        cv2.waitKey(100)
+    worker.join()
+    return box["model"]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--user", default="", help="profile: sessions and model go to data/NAME/ (default: data/)")
-    parser.add_argument("--full", action="store_true", help="complete calibration even if the profile has history")
-    parser.add_argument("--load", action="store_true", help="skip calibration, load the profile's model.joblib")
+    parser.add_argument("--load", action="store_true", help="skip the menu once: start on the profile's model.joblib")
     args = parser.parse_args()
     folder = DATA_DIR / args.user if args.user else DATA_DIR
 
@@ -271,24 +362,49 @@ def main():
     ctypes.windll.user32.ShowCursor(False)  # a cursor on screen attracts the gaze
     model_path = folder / "model.joblib"
     tracker = GazeTracker(screen, GazeModel.load(model_path) if args.load else None)
+    label = "modele enregistre" if args.load else ""
     try:
         with Webcam() as cam:
-            need_calibration = not args.load
+            mode = None if args.load else "menu"
             while True:
-                if need_calibration:
+                if mode == "menu":
+                    complete = last_session(folder, screen, "complete") or last_session(folder, screen)
+                    entry = menu(screen, "Eye-gaze tracking", [
+                        ("Calibration complete (~3,5 min)", True),
+                        ("Calibration rapide (~1,5 min)", complete is not None),
+                        ("Demo (choix des modeles x / y)", complete is not None)],
+                        notes=["" if complete else "Premiere session de ce profil : faire une calibration complete."],
+                        selected=0 if complete is None else 1)
+                    if entry is None:
+                        break
+                    mode = ("complete", "quick", "demo")[entry]
+                if mode in ("complete", "quick"):
                     tuning = tune_camera(cam, tracker, screen)
                     cam_fps = cam.measure_fps()
-                    quick = not args.full and last_session_value(folder, screen, "status") is not None
-                    model, action = calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm, tuning)
-                    if model is None:
-                        break
+                    model, action = calibrate(cam, tracker, screen, folder, mode == "quick", cam_fps, mon_mm, tuning)
+                    if model is None:  # quit during the session (saved as incomplete): back to the menu
+                        mode = "menu"
+                        continue
                     tracker.model = model
                     model.save(model_path)
+                    label = f"calibration {mode}"
                     if action == "redo":
                         continue
-                if not live(cam, tracker, screen):
+                elif mode == "demo":
+                    path = (last_session(folder, screen, "complete") or last_session(folder, screen))[0]
+                    keys = [k for k, c in CONFIGS.items() if not c.network]
+                    why = l2cs_missing(path)
+                    if why is None:
+                        keys.append("l2cs")
+                    chosen = choose_configs(screen, keys, notes=[f"Entrainement sur {path.name}", *([f"L2CS : {why}"] if why else [])])
+                    if chosen is None:
+                        mode = "menu"
+                        continue
+                    tracker.model = train_demo_model(screen, path, *chosen)
+                    label = f"x : {CONFIGS[chosen[0]].label}   |   y : {CONFIGS[chosen[1]].label}"
+                if not live(cam, tracker, screen, label):
                     break
-                need_calibration = True  # 'r' pressed
+                mode = "menu"
     finally:
         tracker.close()
         cv2.destroyAllWindows()

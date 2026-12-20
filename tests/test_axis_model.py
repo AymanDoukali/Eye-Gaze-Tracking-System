@@ -1,0 +1,43 @@
+import numpy as np
+import pytest
+
+from gazetrack.axis_model import CONFIGS, PerAxisModel
+from gazetrack.bench import Dataset
+from gazetrack.features import FEATURE_NAMES, axis_features, extract_features
+from gazetrack.landmarks import Face
+from test_features import _frame
+
+SCREEN = np.array([1000.0, 600.0])
+
+
+def _session(n=240, seed=0):
+    """Synthetic session: the iris shift decides where the user looks (linearly), 24 groups of 10 frames."""
+    rng = np.random.default_rng(seed)
+    shifts = rng.uniform(-4, 4, (n, 2))
+    pts = np.concatenate([_frame(s) for s in shifts])
+    pose = np.tile(np.eye(4), (n, 1, 1))
+    F = np.array([extract_features(p, pose[0]).vector for p in pts])
+    ear = np.array([extract_features(p, pose[0]).ear for p in pts])
+    feat = {k: F[:, j] for j, k in enumerate(FEATURE_NAMES)} | axis_features(pts, pose, ear)
+    y = SCREEN / 2 + shifts * np.array([100.0, 60.0])
+    group = np.repeat(np.arange(n // 10), 10)
+    ds = Dataset(feat, y, np.arange(n) * 0.03 + group * 2.0, group, np.full(n, "fixation"), SCREEN)
+    return ds, pts, pose, y
+
+
+@pytest.mark.parametrize("cx, cy", [("ridge", "ridge"), ("ridge6", "boost"), ("mlp6", "ridge")])
+def test_per_axis_model_predicts_a_live_frame_like_its_training_rows(cx, cy):
+    ds, pts, pose, y = _session()
+    model = PerAxisModel(SCREEN, cx, cy).fit_dataset(ds)
+    feats = extract_features(pts[7], pose[7])
+    feats.raw = Face(pts[7], pose[7])
+    pred = model.predict_frame(feats)[0]
+    assert np.abs(pred - y[7]).max() < 25
+    assert model.ellipse() is not None and model.ear_coef is not None and model.cv_error_px < 60
+
+
+def test_each_axis_uses_its_own_variables():
+    ds, *_ = _session()
+    model = PerAxisModel(SCREEN, "ridge", "ridge6").fit_dataset(ds)
+    assert model.models[0].named_steps["ridge"].coef_.size == len(CONFIGS["ridge"].names(0))
+    assert model.models[1].named_steps["ridge"].coef_.size == len(FEATURE_NAMES)

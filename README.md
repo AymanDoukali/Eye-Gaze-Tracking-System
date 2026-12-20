@@ -27,20 +27,24 @@ Every tunable (camera, blink detection, filter, calibration protocols, demo, rep
 ## Demo
 
 ```
-uv run python demo/app.py                 # calibration, then live tracking
+uv run python demo/app.py                 # menu: complete calibration / quick calibration / demo
 uv run python demo/app.py --user ALICE    # one profile per person: data/ALICE/ (sessions, model)
-uv run python demo/app.py --full          # complete calibration even if the profile has history
-uv run python demo/app.py --load          # reuse the profile's model.joblib, skip calibration
+uv run python demo/app.py --load          # skip the menu once: live tracking with the profile's model.joblib
 uv run python scripts/report.py           # collection-quality report on the last recorded session
 uv run python scripts/export_dataset.py   # CSV of every frame / validation point
 ```
 
-The first session of a profile is the **complete** calibration (~3.5 min), the following ones the **quick** one (~1.5 min).
+The menu opens with the session. **Complete calibration** (~3.5 min); **quick calibration** (~1.5 min, offered once the profile
+has a complete session on this screen); **demo**: a second menu picks, for x and for y separately, a model configuration
+(`gazetrack/axis_model.py`: ridge on the retained variables, ridge on the 6 base variables, ridge + boosting, production MLP,
+and ridge + L2CS-Net angles when torch, the weights and `scripts/dl_features.py` features of that session are there; the network
+runs at ~3 frames/s on CPU). The models are trained in a few seconds (boosting/MLP: 15-30 s) on the profile's last complete
+session, nothing is saved. A calibration is followed by the live dot; `m` goes back to the menu.
 Steps: 0 preparation (preview + five lights: face, distance, centring, light, frame rate; 2.5 s on the centre for the noise floor;
 5 requested blinks), 1 fixations (25 points + 8 never-learned validation points, each accepted automatically only when the
 eye really landed, stayed still and is where the fast model expects it), 2 head moves with the eyes held on a point,
 3 pursuit (random point-to-point sweeps), 4 drift check. A face lost for 0.5 s pauses the session. Keys: `Space` continue,
-`L` visual correction (none / glasses / lenses), `Esc` quit (the session is saved as incomplete), `r` recalibrate in live mode.
+`L` visual correction (none / glasses / lenses), `Esc` quit (the session is saved as incomplete), `m` back to the menu in live mode.
 Sit ~50 cm from the screen, in front of a light source (not behind you).
 
 Each session writes `calibration-<stamp>.npz` (schema 3, see `gazetrack/session.py`) and `calibration-<stamp>.avi`, the

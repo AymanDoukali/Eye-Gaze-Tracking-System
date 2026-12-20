@@ -108,3 +108,12 @@ def test_masks_keep_rows_out_of_training_but_the_test_rows_stay_the_same():
     assert set(cut.group.index) == set(full.group.index)  # head groups are still scored, only never learned from
     only = repeated_group_cv(lambda g, t: ridge(1.0), ds, ["signal"], 0, seeds=range(1), test_mask=(ds.kind == "head"))
     assert set(only.kind_of) == {"head"}
+
+
+def test_cached_computes_once(tmp_path, monkeypatch):
+    from gazetrack import bench
+
+    monkeypatch.setattr(bench, "DATA_DIR", tmp_path)
+    calls = []
+    assert bench.cached("a b/c", lambda: calls.append(1) or 41) == 41
+    assert bench.cached("a b/c", lambda: calls.append(1) or 99) == 41 and len(calls) == 1

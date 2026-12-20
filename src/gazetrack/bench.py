@@ -8,6 +8,8 @@ Anything learned (scaler, spline knots, hyper-parameters) is fitted on the train
 `make(group, t)` receives the training rows' groups and times, so `Tuned` can run its own inner CV on them."""
 from __future__ import annotations
 
+import pickle
+import re
 import warnings
 from dataclasses import dataclass
 
@@ -18,7 +20,7 @@ from sklearn.model_selection import ParameterGrid
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from gazetrack.config import LAG_PRIOR_S, MLFLOW_URI, PURGE_S
+from gazetrack.config import DATA_DIR, LAG_PRIOR_S, MLFLOW_URI, PURGE_S
 from gazetrack.features import axis_features
 from gazetrack.session import SWEEP_KINDS, grouped_folds, labelled_frames, load_session3
 
@@ -242,6 +244,18 @@ def evaluate(label: str, make, ds: Dataset, names, axis: int, seeds=range(5), pa
                 {**{f"A_{k}": v for k, v in a.summary().items()}, **{f"B_{k}": v for k, v in b.kind_frames.items()},
                  "B_mean": b.kind_frames.mean()}, {"phase": label.split("/")[0]})
     return a, b
+
+
+def cached(key: str, fn):
+    """Result of fn() stored under data/cache-training/<key>.pkl: re-running the notebook does not recompute finished
+    experiments. shortcut: the key is the only invalidation; change it (or delete the file) when the code or data changes."""
+    path = DATA_DIR / "cache-training" / (re.sub(r"[^A-Za-z0-9_.-]+", "_", key) + ".pkl")
+    if path.exists():
+        return pickle.loads(path.read_bytes())
+    out = fn()
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(pickle.dumps(out))
+    return out
 
 
 def log_run(name: str, params: dict, metrics: dict, tags: dict | None = None) -> None:

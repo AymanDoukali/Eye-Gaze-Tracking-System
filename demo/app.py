@@ -77,7 +77,14 @@ def draw(view, screen, preview, result=None):
         pw2, ph2 = 640, int(640 * ph / pw)
         x0, y0 = (w - pw2) // 2, 60
         canvas[y0:y0 + ph2, x0:x0 + pw2] = cv2.resize(preview, (pw2, ph2))
-        cv2.ellipse(canvas, (w // 2, y0 + ph2 // 2), (pw2 // 5, ph2 // 3), 0, 0, 360, (255, 255, 255), 2)  # guide oval
+        if view.guide is not None:  # between steps: the outline of step 1 (thick, green once matched) and the live one (thin) on the preview
+            ghost, live, matched = view.guide
+            k = pw2 / pw
+            for pts, col, thick in ((ghost, (0, 200, 0) if matched else (255, 255, 255), 4), (live, (255, 130, 0), 2)):
+                if pts is not None:
+                    cv2.polylines(canvas, [(np.asarray(pts) * k + [x0, y0]).astype(np.int32)], True, col, thick)
+        else:
+            cv2.ellipse(canvas, (w // 2, y0 + ph2 // 2), (pw2 // 5, ph2 // 3), 0, 0, 360, (255, 255, 255), 2)  # guide oval
         text(canvas, [view.title], y0=y0 + ph2 + 50)
         for i, (label, ok, hint) in enumerate(view.checks):
             text(canvas, [f"{label} : {'OK' if ok else hint}"], y0=y0 + ph2 + 105 + 38 * i, scale=0.7,

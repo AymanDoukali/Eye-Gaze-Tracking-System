@@ -38,8 +38,6 @@ from gazetrack.protocol import (
     calibrate_rho,
     head_compensation,
     lag_diagnostic,
-    posture_checks,
-    posture_offsets,
     pursuit_lost,
     session_plan,
 )
@@ -120,9 +118,9 @@ class Runner:
         self._head_frames: list = []         # (frames, xy) of the accepted head trials
         self._iris_std: float | None = None  # horizontal std of the iris in the pursuit: reference for "iris fixed"
         self._fps_t: list = []
-        self._recent: deque = deque(maxlen=30)  # (vector, extra, face outline) of the latest frames with a face: the posture
-        self._posture_ref = None                # [fwd_x, fwd_y, tx, ty, eye width]: the preparation, then the median of step 1
-        self._step1_posture: list = []          # the posture of every recorded frame of step 1: the later steps go back to it
+        self._recent: deque = deque(maxlen=30)  # face outline (36 points, camera px) of the latest frames, None without a face
+        self._posture_outline = None            # the outline the later steps go back to: the preparation, then the median of step 1
+        self._step1_outlines: list = []         # the outline of every recorded frame of step 1
         self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
 
@@ -134,10 +132,10 @@ class Runner:
         if self.recording:
             self.rec.add_frame(frame.t, frame.idx, f)
         self._hist.append((frame.t, f.vector if f else None, f.ear if f else np.nan, f is not None))
-        if f:
-            self._recent.append((f.vector, f.extra, np.asarray(f.raw.points)[list(FACE_OVAL), :2] if f.raw is not None else None))
-            if self.recording and self._step == 1:
-                self._step1_posture.append(self._posture_of(f.vector, f.extra))
+        outline = np.asarray(f.raw.points)[list(FACE_OVAL), :2] if f and f.raw is not None else None
+        self._recent.append(outline)
+        if outline is not None and self.recording and self._step == 1:
+            self._step1_outlines.append(outline)
         if view.target is not None:
             self.rec.add_stim(frame.t, self._step, self._trial, *view.target)
 
@@ -169,21 +167,9 @@ class Runner:
             self._lost_since, self._paused, self._pause_span = None, True, (t_lost, frame.t)
         return frame
 
-    def _posture_now(self, n: int = 10):
-        """Median of the last `n` frames: [fwd_x, fwd_y, tx, ty, eye width px], None when there is no face."""
-        r = list(self._recent)[-n:]
-        if len(r) < n // 2 or self._lost_since is not None:
-            return None
-        return np.median([self._posture_of(v, e) for v, e, _ in r], axis=0)
-
-    @staticmethod
-    def _posture_of(vector, extra):
-        """[fwd_x, fwd_y, tx, ty, eye width px] of one frame."""
-        return np.r_[np.asarray(vector)[4:6], np.asarray(extra)[1:3], np.mean(np.asarray(extra)[4:6])]
-
     def _neutral_outline(self, n: int = 10):
         """Median face outline of the last `n` frames (camera px), None when there is no face."""
-        ov = [o for _, _, o in list(self._recent)[-n:] if o is not None]
+        ov = [o for o in list(self._recent)[-n:] if o is not None]
         return np.median(ov, axis=0) if len(ov) >= n // 2 and self._lost_since is None else None
 
     @property
@@ -215,9 +201,10 @@ class Runner:
         try:
             yield from self._prep()
             yield from self._fixations()
-            if len(self._step1_posture) >= 30:  # the head tilts during step 1 (head_y 0.16 -> 0.12): go back to where the points were taken
-                self._posture_ref = np.median(self._step1_posture, axis=0)
-            self.rec.save(rho=self.rho, sigma0=self.sigma.tolist(), posture_ref=None if self._posture_ref is None else self._posture_ref.tolist())
+            if len(self._step1_outlines) >= 30:  # the head settles differently during step 1: go back to where the points were taken
+                self._posture_outline = np.median(self._step1_outlines, axis=0)
+            self.rec.save(rho=self.rho, sigma0=self.sigma.tolist(),
+                          posture_outline=None if self._posture_outline is None else self._posture_outline.tolist())
             yield from self._posture(2)
             yield from self._heads()
             self.rec.save()
@@ -276,7 +263,7 @@ class Runner:
         d = np.diff(V[keep], axis=0)
         self.sigma = np.maximum(1.4826 * np.median(np.abs(d - np.median(d, axis=0)), axis=0) / np.sqrt(2), 1e-4)
         self.centre_vec = np.median(V[keep], axis=0)
-        self._posture_ref = self._posture_now(20)
+        self._posture_outline = self._neutral_outline(20)
         self.gate = FixationGate(self.sigma, self.rho)
         self.rec.save(sigma0=self.sigma.tolist())
         if not self.quick:
@@ -301,28 +288,32 @@ class Runner:
             self.rec.add_trial(id=self._new_trial(), step=0, kind="blink_request", split="", tx=pos[0], ty=pos[1],
                                t_appear=t0, status="ok")
 
-    # ---- between two steps: back to the posture of the preparation
+    # ---- between two steps: back to the posture of step 1
     def _posture(self, step: int):
-        """After the head movements (or a pause) the user sits differently, and the posture of the next step would not be the
-        one of the points before. Shown before every step from the 2nd: the preview, four lights, and the screen goes on by
-        itself once all are right for posture_hold_s. After 10 s Space continues anyway. The offsets are kept as an event."""
-        ref = self._posture_ref
+        """After the head movements (or a pause) the user sits differently, and the points of the next step would not be taken
+        like the validation ones. Shown before every step from the 2nd: the preview with the face outline of step 1 on it (thick
+        line) and the live one (thin); it goes on by itself once they match for posture_hold_s. After 10 s Space continues
+        anyway. Only position and size of the outline are asked: the head angles follow the gaze, and this screen is looked at
+        in another direction than the targets (head_y 0.163 right after a green screen, 0.096 in step 1)."""
+        ref = self._posture_outline
         if ref is None:
             return
-        t0 = ok_since = None
-        checks = posture_checks(ref, self._posture_now())
+        guide = HeadGuide(ref, 0.0, 0.0, PROTO["posture_tol_pos"], PROTO["posture_tol_scale"])
+        t0, live = None, None
         while True:
             late = t0 is not None and self._hist[-1][0] - t0 > 10
-            frame = yield from self._show(View("prep", title=f"Avant l'etape {step} : replacez-vous comme au debut", step=step, checks=checks,
+            hint = "OK" if guide.matched else guide.hint(live)
+            frame = yield from self._show(View("prep", title=f"Avant l'etape {step} : replacez-vous comme au debut", step=step,
+                                               guide=(guide.ghost, live, guide.matched), checks=[("Silhouette", guide.matched, hint)],
                                                lines=("Espace : continuer quand meme" if late else "",)))
             t0 = frame.t if t0 is None else t0
-            now = self._posture_now()
-            checks = posture_checks(ref, now)
-            ok_since = (frame.t if ok_since is None else ok_since) if all(c[1] for c in checks) else None
-            if (ok_since is not None and frame.t - ok_since >= PROTO["posture_hold_s"]) or (late and frame.key == KEY_SPACE):
+            live = self._recent[-1] if frame.feats is not None else None
+            guide.update(frame.t, live)
+            if guide.held >= PROTO["posture_hold_s"] or (late and frame.key == KEY_SPACE):
                 break
-        dh, dist, dpos = posture_offsets(ref, now) if now is not None else (np.nan,) * 3
-        self.rec.add_event(frame.t, "posture", f"step={step} head={dh:.3f} dist={dist:+.2f} pos={dpos:.1f} wait={frame.t - t0:.1f}")
+        off = np.hypot(*(live.mean(axis=0) - guide.c0)) / guide.r0 if live is not None else np.nan
+        size = HeadGuide._radius(live) / guide.r0 - 1 if live is not None else np.nan
+        self.rec.add_event(frame.t, "posture", f"step={step} off={off:.2f} size={size:+.2f} wait={frame.t - t0:.1f}")
 
     # ---- step 1: fixations
     def _fixations(self):
@@ -451,7 +442,7 @@ class Runner:
                 self._paused, t0, live = False, None, None  # the pose stays: the user comes back to it
                 continue
             t0 = frame.t if t0 is None else t0
-            live = self._recent[-1][2] if frame.feats is not None and self._recent else None
+            live = self._recent[-1] if frame.feats is not None else None
             guide.update(frame.t, live)
             if guide.done or frame.t - t0 >= PROTO["guide_max_s"]:
                 break
@@ -483,7 +474,8 @@ class Runner:
         Y = [np.tile(xy, (1, 1)) for _, xy in self._fix_data] + [np.tile(xy, (len(f), 1)) for f, xy in trials]
         # a trial is cut in 3 chunks so that leaving one out still leaves head data (the quick session has one trial)
         groups = list(range(len(self._fix_data))) + [1000 + 3 * k + 3 * i // len(f) for k, (f, _) in enumerate(trials) for i in range(len(f))]
-        self.fast2 = FastModel(self.screen, head=True).fit(np.vstack(V), np.vstack(Y), groups)
+        # R from the fixations only: the head frames have a constant target, their residuals would shrink R below the real error
+        self.fast2 = FastModel(self.screen, head=True).fit(np.vstack(V), np.vstack(Y), groups, r_rows=np.arange(len(groups)) < len(self._fix_data))
         self.rec.save(fast2_r_px=self.fast2.r_px)
 
     def _pursuit(self):

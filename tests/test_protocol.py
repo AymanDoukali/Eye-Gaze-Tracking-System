@@ -9,7 +9,6 @@ from gazetrack.protocol import (
     TrialQueue,
     head_compensation,
     lag_diagnostic,
-    posture_checks,
     pursuit_lost,
     session_plan,
 )
@@ -137,22 +136,27 @@ def test_gate_masks_a_blink_in_the_window_and_rejects_an_unsteady_eye():
 
 def test_dispersion_limit_follows_the_height_band():
     rng = np.random.default_rng(4)
-    wander = [(t, v + np.r_[0.12 * np.clip((t - 1.4) / 0.8, 0, 1) * np.ones(4), 0, 0], e, f)  # slow drift after landing
+    wander = [(t, v + np.r_[0.2 * np.clip((t - 1.4) / 0.8, 0, 1) * np.ones(4), 0, 0], e, f)  # slow drift after landing
               for t, v, e, f in _frames(rng, 1.3, A, B)]
     assert _run(wander).reasons == ["dispersion"]  # alone, the unsteady fixation is rejected ...
-    assert _run(wander, median_disp=2.5).ok  # ... but accepted when the other fixations at this height are as unsteady
+    assert _run(wander, median_disp=4.0).ok  # ... but accepted when the other fixations at this height are as unsteady
 
 
-def test_posture_checks_flag_the_head_the_distance_and_the_position_with_a_hint():
-    ref = np.array([0.0, 0.18, 0.0, 0.0, 45.0])
-    assert all(ok for _, ok, _ in posture_checks(ref, ref + [0.01, -0.01, 0.3, 0.0, 1.0]))
-    bad = {lab: hint for lab, ok, hint in posture_checks(ref, ref + [0.0, -0.06, 0.0, 0.0, 0.0]) if not ok}
-    assert list(bad) == ["Tete"]  # 0.06 of head tilt: ~3.4 degrees
-    assert [lab for lab, ok, _ in posture_checks(ref, ref + [0, 0, 0, 0, 6.0]) if not ok] == ["Distance"]
-    assert posture_checks(ref, ref + [0, 0, 0, 0, 6.0])[2][2] == "Reculez un peu"  # wider eyes: closer
-    assert posture_checks(ref, ref + [0, 0, 0, 0, -6.0])[2][2] == "Rapprochez-vous"
-    assert [lab for lab, ok, _ in posture_checks(ref, ref + [0, 0, 2.0, 0, 0]) if not ok] == ["Position"]
-    assert posture_checks(ref, None)[0][:2] == ("Visage", False)
+def test_posture_guide_tells_what_to_do_and_accepts_the_looser_tolerances():
+    ref = _oval()
+    g = HeadGuide(ref, 0.0, 0.0, 0.2, 0.05)
+    assert g.update(0.0, _oval((650, 365), 125))  # 4 % bigger and a few px off: fine for the posture screen
+    assert not g.update(1.0, _oval((650, 365), 140)) and g.hint(_oval((650, 365), 140)) == "Reculez un peu"  # bigger = closer
+    assert g.hint(_oval((650, 365), 100)) == "Rapprochez-vous"
+    assert g.hint(_oval((700, 360), 120)) == "Decalez-vous vers la gauche"  # the ghost is on the left of the live outline
+    assert g.hint(_oval((560, 360), 120)) == "Decalez-vous vers la droite"
+    assert g.hint(_oval((640, 420), 120)) == "Placez-vous plus haut" and g.hint(_oval((640, 300), 120)) == "Placez-vous plus bas"
+    assert g.hint(None) == "Placez votre visage devant la camera"
+    assert not HeadGuide(ref, 0.0, 0.0).update(0.0, _oval((650, 365), 125))  # the guide's own tolerances are tighter
+    side, front = HeadGuide(ref, 1.0, 0.0), HeadGuide(ref, 0.0, 1.0)
+    lean = _oval((640 + side.shift, 360), 120 * 1.05)  # leaning sideways brings the face 5 % closer
+    assert side.update(0.0, lean) and not HeadGuide(ref, 0.0, 0.0, tol_scale=0.035).update(0.0, _oval((640, 360), 126))
+    assert front.tol_scale < side.tol_scale
 
 
 def test_fast_model_fits_the_anchors_and_flags_a_far_point():
@@ -260,3 +264,17 @@ def test_head_model_learns_from_still_head_and_compensation_then_predicts_head_p
     err2 = np.hypot(*(v2.predict(test) - target).T)
     err1 = np.hypot(*(v1.predict(test) - target).T)
     assert np.median(err2) < 60 and np.median(err1) > 200
+
+
+def test_fast_model_radius_follows_the_fixation_rows_only():
+    """Head trials have a constant target: their residuals are tiny and must not shrink R below the error of a moving dot."""
+    rng = np.random.default_rng(0)
+    gaze = rng.uniform(0.05, 0.95, size=(12, 2))
+    fix = np.c_[0.067 * (gaze[:, 0] - 0.5) + rng.normal(scale=0.01, size=12), 0.05 * (gaze[:, 1] - 0.5) + rng.normal(scale=0.01, size=12)]
+    V = np.c_[fix, fix, np.zeros((12, 2))]
+    head = np.tile(np.r_[0.0, 0.0, 0.0, 0.0, 0.1, 0.0], (60, 1)) + rng.normal(scale=0.002, size=(60, 6))
+    allV, Y = np.vstack([V, head]), np.vstack([gaze * SCREEN, np.tile(np.array(SCREEN) / 2, (60, 1))])
+    groups = list(range(12)) + [100 + i // 20 for i in range(60)]
+    on_all = FastModel(SCREEN, head=True).fit(allV, Y, groups)
+    on_fix = FastModel(SCREEN, head=True).fit(allV, Y, groups, r_rows=np.arange(72) < 12)
+    assert on_fix.r_px >= on_all.r_px and on_fix.r_px > 0

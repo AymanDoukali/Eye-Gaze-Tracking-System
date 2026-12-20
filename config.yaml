@@ -99,16 +99,15 @@ protocol:
   min_jump: 0.25                      # distance between two consecutive targets, fraction of the screen diagonal
   displace_sigma: 4                   # the gaze moved when the mean of 5 frames is this many sigma0 from before
   landing_s: 0.15                     # gaze still this long = the eye landed
-  posture_head: 0.03                  # between steps: head forward axis may differ this much from the preparation (~1.7 degrees)
-  posture_dist: 0.08                  # ... eye width (distance to the camera) this share
-  posture_pos: 1.5                    # ... head translation (pose units, ~cm) this much
-  posture_hold_s: 1.0                 # the screen goes on by itself once everything is right this long
+  posture_tol_pos: 0.2                # between steps the user puts his face outline on the one of step 1: centre within this many face radii
+  posture_tol_scale: 0.05             # ... and size within this share (the head angles are not asked: they follow the gaze, and the screen is looked at in another direction)
+  posture_hold_s: 1.0                 # the screen goes on by itself once matched this long
   head_displace_sigma: 20             # head free: the head moved this many sigma0 from before = a jump (the iris moves little)
   head_still_sigma: 3.0               # head free: a frame-to-frame head change above this (sigma0) = not landed yet
   window_s: 0.8                       # frames kept after the landing
   timeout_s: 3.0
   min_valid: 0.7                      # share of window frames outside the blink mask and with a face
-  disp_floor_sigma: 2.5               # dispersion limit: max(this x sigma0, disp_ratio x median of accepted ones in the same height band)
+  disp_floor_sigma: 3.5               # dispersion limit (accepted windows: median 1.8, p90 2.5; the real misses are at 4.9+, 8 of 10 rejections at 2.5 were 2.8-3.6): max(this x sigma0, disp_ratio x median of accepted ones in the same height band)
   disp_ratio: 2.0
   r_loo_mult: 3                       # plausibility radius R = max(this x median LOO residual, r_min_frac x diagonal)
   r_min_frac: 0.12
@@ -118,6 +117,7 @@ protocol:
   guide_scale: 0.10                   # ... forward / back pose = outline 10 % bigger / smaller (distance to the camera)
   guide_tol_pos: 0.15                 # the outline centre may be this many face radii off the ghost
   guide_tol_scale: 0.035              # ... and its size this share off (the outline is steady to 0.3 % over 1.5 s)
+  guide_tol_scale_side: 0.07          # ... for a sideways lean, which brings the face 2-3 % closer
   guide_hold_s: 1.2                   # matched this long = pose done
   guide_max_s: 10                     # a pose that is not reached goes on after this long
   head_corr: -0.5                     # head trial is good when the iris counter-rotates horizontally: correlation under this

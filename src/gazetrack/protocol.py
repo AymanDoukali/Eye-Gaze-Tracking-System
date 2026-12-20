@@ -142,9 +142,11 @@ class FastModel:
         fx, fy = _axis_features(V, self.head)
         return build_pipeline(1.0).fit(fx, Y[:, 0]), build_pipeline(1.0).fit(fy, Y[:, 1])
 
-    def fit(self, V, Y, groups=None) -> FastModel:
+    def fit(self, V, Y, groups=None, r_rows=None) -> FastModel:
         """V: (n, 6) feature vectors, Y: (n, 2) targets in px. `groups`: one id per row, the residual that sets
-        R is leave-one-group-out (default: one row = one group)."""
+        R is leave-one-group-out (default: one row = one group). `r_rows`: mask of the rows whose residuals set R (default
+        all): the head trials have a constant target, so their residuals are tiny and would shrink R below the real error
+        of a moving dot (R 339 px flagged 59 % of a good step 4)."""
         V, Y = np.asarray(V, float), np.asarray(Y, float)
         groups = np.arange(len(V)) if groups is None else np.asarray(groups)
         self._mx, self._my = self._fit(V, Y)
@@ -156,6 +158,7 @@ class FastModel:
             loo[out] = np.hypot(mx.predict(fx) - Y[out, 0], my.predict(fy) - Y[out, 1])
         self.loo_px = loo
         diag = float(np.hypot(*self.screen_size))
+        loo = loo if r_rows is None else loo[np.asarray(r_rows, bool)]
         self.r_px = float(np.clip(PROTO["r_loo_mult"] * np.median(loo), PROTO["r_min_frac"] * diag, PROTO["r_max_frac"] * diag))
         return self
 
@@ -303,26 +306,6 @@ def calibrate_rho(pos_ratios, neg_ratios) -> tuple[float, float]:
     return float(np.clip(pos + 0.65 * (neg - pos), 0.35, 0.65)), neg - pos
 
 
-# ---------------------------------------------------------------- posture between steps
-def posture_offsets(ref, now) -> tuple[float, float, float]:
-    """How far the user is from the posture of the preparation. Both are [fwd_x, fwd_y, tx, ty, eye width px].
-    Returns (head orientation distance, eye width ratio - 1 (> 0: closer to the camera), translation distance)."""
-    ref, now = np.asarray(ref, float), np.asarray(now, float)
-    return float(np.hypot(*(now[:2] - ref[:2]))), float(now[4] / ref[4] - 1), float(np.hypot(*(now[2:4] - ref[2:4])))
-
-
-def posture_checks(ref, now) -> list:
-    """The lights of the screen shown between two steps: (label, ok, hint). `now` None: no face."""
-    if now is None:
-        return [("Visage", False, "Placez votre visage devant la camera")]
-    p = PROTO
-    dh, dist, dpos = posture_offsets(ref, now)
-    return [("Visage", True, ""),
-            ("Tete", dh <= p["posture_head"], "Regardez droit devant, tete comme au debut"),
-            ("Distance", abs(dist) <= p["posture_dist"], "Reculez un peu" if dist > 0 else "Rapprochez-vous"),
-            ("Position", dpos <= p["posture_pos"], "Recentrez-vous comme au debut")]
-
-
 # ---------------------------------------------------------------- head trials
 # MediaPipe's face-oval landmarks in drawing order: the head silhouette of the guide.
 FACE_OVAL = (10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149,
@@ -339,8 +322,13 @@ class HeadGuide:
     guide_hold_s the pose is `done`. Position and size of the outline come from the 36 points, which are steadier than the
     head angles (0.3 % of the size over 1.5 s on a real session), so a tight tolerance is fair."""
 
-    def __init__(self, ref, dx: float, scale: float):
+    def __init__(self, ref, dx: float, scale: float, tol_pos: float | None = None, tol_scale: float | None = None):
+        """`tol_pos`, `tol_scale`: tolerances (face radii, share of the size); default: the guide's. A sideways lean brings the
+        head 2-3 % closer to the camera, so its size tolerance is wider."""
         self.ref = np.asarray(ref, float)
+        self.tol_pos = PROTO["guide_tol_pos"] if tol_pos is None else tol_pos
+        side = dx != 0 and scale == 0
+        self.tol_scale = tol_scale if tol_scale is not None else PROTO["guide_tol_scale_side" if side else "guide_tol_scale"]
         self.c0, self.r0 = self.ref.mean(axis=0), self._radius(self.ref)
         self.shift = dx * PROTO["guide_shift"] * self.r0
         self.ratio = 1.0 + scale * PROTO["guide_scale"]
@@ -360,11 +348,24 @@ class HeadGuide:
         if oval is not None:
             oval = np.asarray(oval, float)
             off = np.hypot(*(oval.mean(axis=0) - self.c0 - [self.shift, 0.0])) / self.r0
-            ok = off < PROTO["guide_tol_pos"] and abs(self._radius(oval) / self.r0 - self.ratio) < PROTO["guide_tol_scale"]
+            ok = off < self.tol_pos and abs(self._radius(oval) / self.r0 - self.ratio) < self.tol_scale
         self._since = (t if self._since is None else self._since) if ok else None
         self.matched, self.held = ok, 0.0 if self._since is None else t - self._since
         self.done = self.done or self.held >= PROTO["guide_hold_s"]
         return ok
+
+    def hint(self, oval) -> str:
+        """What the user must do to put the live outline on the ghost: the largest error first."""
+        if oval is None:
+            return "Placez votre visage devant la camera"
+        oval = np.asarray(oval, float)
+        size = self._radius(oval) / self.r0 / self.ratio - 1  # > 0: closer to the camera than the ghost
+        d = (self.c0 + [self.shift, 0.0] - oval.mean(axis=0)) / self.r0  # where the ghost is, in face radii
+        if abs(size) / self.tol_scale > np.hypot(*d) / self.tol_pos:
+            return "Reculez un peu" if size > 0 else "Rapprochez-vous"
+        if abs(d[0]) >= abs(d[1]):
+            return "Decalez-vous vers la gauche" if d[0] < 0 else "Decalez-vous vers la droite"
+        return "Placez-vous plus haut" if d[1] < 0 else "Placez-vous plus bas"
 
 
 def head_compensation(V: np.ndarray) -> float:

@@ -31,6 +31,7 @@ landmarks:
     right: [33, 133]
     left: [362, 263]
   iris_center: {right: 468, left: 473}
+  iris_ring: {right: [469, 470, 471, 472], left: [474, 475, 476, 477]}   # iris contour: its horizontal extent is the iris diameter in pixels
   eye_ear:                            # corner, upper, upper, corner, lower, lower
     right: [33, 160, 158, 133, 153, 144]
     left: [362, 385, 387, 263, 373, 380]

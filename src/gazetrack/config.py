@@ -30,6 +30,7 @@ CAMERA_TUNE = _tuple(_c["camera"]["tune"])
 
 EYE_CORNERS = {k: _tuple(v) for k, v in _c["landmarks"]["eye_corners"].items()}
 IRIS_CENTER = dict(_c["landmarks"]["iris_center"])
+IRIS_RING = {k: _tuple(v) for k, v in _c["landmarks"]["iris_ring"].items()}
 EYE_EAR = {k: _tuple(v) for k, v in _c["landmarks"]["eye_ear"].items()}
 
 BLINK_RATIO = _c["blink"]["ratio"]

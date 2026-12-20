@@ -42,6 +42,58 @@ def test_head_turn_changes_forward_axis():
     assert np.allclose(head_pose_features(pose), [np.sin(th), 0])
 
 
+def _frame(iris_shift=(0.0, 0.0)):
+    """One synthetic frame: both eyes 30 px wide, lids at +-6 px, iris ring 10 px wide, iris moved by `iris_shift` px."""
+    from gazetrack.config import EYE_CORNERS, EYE_EAR, IRIS_CENTER, IRIS_RING
+
+    pts = np.zeros((1, 478, 2))
+    for k, (cx, cy) in {"right": (100.0, 100.0), "left": (200.0, 100.0)}.items():
+        a, b = EYE_CORNERS[k]
+        pts[0, a], pts[0, b] = (cx - 15, cy), (cx + 15, cy)
+        e = EYE_EAR[k]
+        pts[0, [e[1], e[2]]] = [(cx - 5, cy - 6), (cx + 5, cy - 6)]
+        pts[0, [e[4], e[5]]] = [(cx + 5, cy + 6), (cx - 5, cy + 6)]
+        pts[0, IRIS_CENTER[k]] = (cx + iris_shift[0], cy + iris_shift[1])
+        for i, (dx, dy) in zip(IRIS_RING[k], [(-5, 0), (5, 0), (0, -5), (0, 5)], strict=True):
+            pts[0, i] = (cx + iris_shift[0] + dx, cy + iris_shift[1] + dy)
+    return pts
+
+
+def _yaw_pose(th):
+    pose = np.eye(4)[None].copy()
+    pose[0, :3, :3] = [[np.cos(th), 0, np.sin(th)], [0, 1, 0], [-np.sin(th), 0, np.cos(th)]]
+    return pose
+
+
+def test_axis_features_centred_iris_looking_straight():
+    from gazetrack.features import axis_features
+
+    f = axis_features(_frame(), np.eye(4)[None], np.array([0.4]))
+    assert np.allclose([f["tan_gaze_x"], f["tan_gaze_y"]], 0)
+    assert np.allclose(f["iris_to_upper"], 6 / 30) and np.allclose(f["iris_to_lower"], 6 / 30)
+    assert np.allclose(f["ear_R"], f["ear_L"]) and np.allclose(f["ear_R"], 0.4)  # 2 * 12 / (2 * 30)
+    assert np.allclose(f["ear"], 0.4)
+
+
+def test_axis_features_head_yaw_and_eye_angle_add_up():
+    from gazetrack.features import R_GLOBE_MM, R_IRIS_MM, axis_features
+
+    th = np.deg2rad(15)
+    f = axis_features(_frame(), _yaw_pose(th), np.array([0.4]))
+    assert np.allclose(f["tan_gaze_x"], np.tan(th))  # centred iris: only the head turns
+    f = axis_features(_frame((5.0, 2.0)), np.eye(4)[None], np.array([0.4]))  # 5 px = half an iris diameter; image down = +
+    assert np.allclose(f["tan_gaze_x"], np.tan(np.arcsin(0.5 * R_IRIS_MM / R_GLOBE_MM)))
+    assert f["tan_gaze_y"] < 0 < f["iris_to_upper"] - f["iris_to_lower"]  # iris moved down: closer to the lower lid, gaze below the head axis
+
+
+def test_axis_features_rows_are_independent():
+    from gazetrack.features import axis_features
+
+    both = axis_features(np.concatenate([_frame(), _frame((3.0, 1.0))]), np.concatenate([np.eye(4)[None], _yaw_pose(0.2)]), np.array([0.4, 0.3]))
+    one = axis_features(_frame((3.0, 1.0)), _yaw_pose(0.2), np.array([0.3]))
+    assert all(np.allclose(both[k][1], one[k][0]) for k in one)
+
+
 def test_relative_blink_threshold_follows_gaze_down():
     from gazetrack.features import BlinkDetector, blink_flags
 

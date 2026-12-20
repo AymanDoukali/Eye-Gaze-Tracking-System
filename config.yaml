@@ -125,6 +125,9 @@ protocol:
   sweep_min_px: 350
   sweep_speeds: [200, 300, 380]       # px/s, mean speed of a sweep
   sweep_rest_s: 0.25
+  cover_cells: 5                      # the sweeps of steps 3-4 fill the screen cells (cover_cells x cover_cells) that have the fewest frames
+  cover_target: 150                   # usable frames per cell that count as enough (a fixation gives ~20, the middle cell got 700)
+  cover_candidates: 300               # end points tried for each sweep segment
   pointing_s: 20                      # head free, iris fixed in the eye: aim the dot with the nose (slow sweeps)
   pointing_quick_s: 8
   pointing_speeds: [120, 160, 200]    # px/s: the head is slower than the eye

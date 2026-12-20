@@ -35,6 +35,7 @@ from gazetrack.protocol import (
     SweepPath,
     Target,
     TrialQueue,
+    add_cover,
     calibrate_rho,
     head_compensation,
     lag_diagnostic,
@@ -121,6 +122,7 @@ class Runner:
         self._recent: deque = deque(maxlen=30)  # face outline (36 points, camera px) of the latest frames, None without a face
         self._posture_outline = None            # the outline the later steps go back to: the preparation, then the median of step 1
         self._step1_outlines: list = []         # the outline of every recorded frame of step 1
+        self._cover = np.zeros((PROTO["cover_cells"],) * 2)  # usable training frames per screen cell: the sweeps fill what is missing
         self.recording = False  # the driver writes video frames only while this is True
         self.status = "incomplet"
 
@@ -334,6 +336,7 @@ class Runner:
             queue.report(tg, ok)
             if ok:
                 if tg.kind == "fixation":
+                    add_cover(self._cover, [(tg.x, tg.y)], self.screen, res.valid_frac * (res.t_win1 - res.t_win0) * (self.fps or 30.0))
                     if tg.anchor or self.fast is not None:
                         anchors.append((res.vec, (tg.x, tg.y)))
                         if self.fast is not None:  # more points -> smaller LOO residual -> tighter R
@@ -459,6 +462,7 @@ class Runner:
             if face.sum() > 6:
                 blinking[face] = blink_mask(tw[face], ew[face], self.rho)
             self._head_frames.append((V[face & ~blinking][::3], pos))
+            add_cover(self._cover, [pos], self.screen, float((face & ~blinking).sum()))
         self.rec.add_trial(id=tid, step=2, kind="head", split="train", tx=pos[0], ty=pos[1], attempt=1, t_appear=t0,
                            t_win0=t0 + 0.5, t_win1=frame.t, status="ok" if not reasons else "suspect",
                            reasons=",".join(reasons + ([] if guide.done else ["pose_not_reached"])) + (f" corr={corr:.2f}" if not np.isnan(corr) else ""))
@@ -510,10 +514,10 @@ class Runner:
         self._frac = 0.95
 
     def _sweeps(self, step, kind, dur, card, lines, hud, seed_off, checker, span, speeds=None, rest_s=None, lag_diag=False):
-        """A moving dot (random point-to-point sweeps) for `dur` s. Records one trial of `kind` and, after the
+        """A moving dot (point-to-point sweeps towards the screen cells with the fewest frames) for `dur` s. Records one trial of `kind` and, after the
         fact, 'lost' trials where the frames cannot be trusted: pause gaps, frames further than R from the dot
         (checker model), and for head_pointing the 4 s chunks where the iris moved. Returns (info, None)."""
-        path = SweepPath(self.screen, dur, self.seed + seed_off, speeds, rest_s)
+        path = SweepPath(self.screen, dur, self.seed + seed_off, speeds, rest_s, cover=self._cover, fps=self.fps or 30.0)
         yield from self._card(step, card, lines)
         tid, t0, spans = self._new_trial(), None, []
         self._paused = False
@@ -559,6 +563,10 @@ class Runner:
                     moved |= chunk
             self._add_lost(t, moved, step, "iris_moved")
             info["iris_moved_frac"] = float(moved.sum() / max(good.sum(), 1))
+            good = good & ~moved
+        if good.any():  # the frames kept are what the next sweep counts on
+            add_cover(self._cover, path.target_at(t[good] - t0 - LAG_PRIOR_S), self.screen)
+        self.rec.save(cover_frames=self._cover.round().tolist())
         return info, None
 
     def _add_lost(self, t, mask, step, reason):

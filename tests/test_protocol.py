@@ -7,6 +7,7 @@ from gazetrack.protocol import (
     HeadGuide,
     SweepPath,
     TrialQueue,
+    add_cover,
     head_compensation,
     lag_diagnostic,
     pursuit_lost,
@@ -278,3 +279,44 @@ def test_fast_model_radius_follows_the_fixation_rows_only():
     on_all = FastModel(SCREEN, head=True).fit(allV, Y, groups)
     on_fix = FastModel(SCREEN, head=True).fit(allV, Y, groups, r_rows=np.arange(72) < 12)
     assert on_fix.r_px >= on_all.r_px and on_fix.r_px > 0
+
+
+def _centre_heavy_cover():
+    """What steps 1-2 leave on a real session: ~20 frames in most cells, the middle and the bottom middle full."""
+    c = np.full((5, 5), 30.0)
+    c[2, 2], c[4, 2], c[2, 1], c[2, 3] = 700.0, 370.0, 300.0, 300.0
+    return c
+
+
+def _run_sweeps(cover, seed, adaptive):
+    """The three sweeps of the session in order; the frames they give are counted as the runner does."""
+    c = cover.copy()
+    for k, (dur, speeds, rest) in enumerate(((40, None, None), (20, [120, 160, 200], 0.5), (25, None, None))):
+        path = SweepPath(SCREEN, dur, seed + k, speeds, rest, cover=c if adaptive else None, fps=30.0)
+        add_cover(c, path.target_at(np.arange(1.5, dur, 1 / 30)), SCREEN)
+    return c
+
+
+def test_sweeps_start_in_the_emptiest_cell_and_go_to_the_next_empty_one():
+    cell = lambda xy: (int(xy[1] / SCREEN[1] * 5), int(xy[0] / SCREEN[0] * 5))
+    cover = np.full((5, 5), 200.0)
+    cover[4, 4] = 0.0  # nothing yet in the bottom right corner
+    for seed in range(5):
+        assert cell(SweepPath(SCREEN, 20, seed, cover=cover).a[0]) == (4, 4)
+    cover[0, 0] = 0.0  # two empty corners: start in one, first sweep to the other
+    for seed in range(5):
+        path = SweepPath(SCREEN, 20, seed, cover=cover)
+        assert {cell(path.a[0]), cell(path.b[1])} == {(0, 0), (4, 4)}
+        assert np.hypot(*(path.b[1] - path.a[1])) >= 350  # still a real sweep
+
+
+def test_coverage_driven_sweeps_fill_the_edges_the_random_ones_leave_empty():
+    start = _centre_heavy_cover()
+    edge = np.ones((5, 5), bool)
+    edge[1:4, 1:4] = False
+    rnd = [_run_sweeps(start, s * 10, False) for s in range(6)]
+    ada = [_run_sweeps(start, s * 10, True) for s in range(6)]
+    assert np.median([c.min() for c in ada]) > 2 * np.median([c.min() for c in rnd])
+    assert np.median([c[edge].min() for c in ada]) >= 80  # every edge cell gets a real share (random: ~30)
+    assert np.median([c[edge].mean() for c in ada]) > 1.5 * np.median([c[edge].mean() for c in rnd])
+    assert (SweepPath(SCREEN, 20, 3).target_at(0.0) == SweepPath(SCREEN, 20, 3, cover=None).target_at(0.0)).all()  # no cover: as before

@@ -379,22 +379,49 @@ def head_compensation(V: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------- pursuit
-class SweepPath:
-    """Random point-to-point sweeps (cosine speed profile, rest at each end): starts and stops are
-    sharp, which a slow sinusoid does not give. `target_at(t)` for t seconds since the start."""
+def _cells(xy, screen_size, n: int):
+    """(row, column) of the n x n screen cell of each point (rows from the top)."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    return (np.clip((xy[:, 1] / screen_size[1] * n).astype(int), 0, n - 1),
+            np.clip((xy[:, 0] / screen_size[0] * n).astype(int), 0, n - 1))
 
-    def __init__(self, screen_size, duration_s: float, seed: int = 0, speeds=None, rest_s: float | None = None):
+
+def add_cover(cover: np.ndarray, xy, screen_size, frames: float = 1.0) -> None:
+    """Count `frames` usable frames for each point of `xy` in the cells of `cover` (n x n)."""
+    i, j = _cells(xy, screen_size, cover.shape[0])
+    np.add.at(cover, (i, j), frames)
+
+
+class SweepPath:
+    """Point-to-point sweeps (cosine speed profile, rest at each end): starts and stops are sharp, which a slow
+    sinusoid does not give. `target_at(t)` for t seconds since the start.
+
+    Without `cover` the end points are random, which piles the frames up in the middle of the screen (random segments cross
+    it; on a real session the centre cell had 35 times the frames of an edge cell). With `cover` ((n, n) usable frames
+    already collected per screen cell, rows from the top) each end point is the best of cover_candidates random ones: the
+    one whose route and destination cross the cells furthest from cover_target frames. The frames a planned segment
+    will give are counted as it is planned, so the next segment goes elsewhere. `fps`: camera rate, for that count."""
+
+    def __init__(self, screen_size, duration_s: float, seed: int = 0, speeds=None, rest_s: float | None = None,
+                 cover=None, fps: float = 30.0):
         p, rng = PROTO, np.random.default_rng(seed)
         speeds, rest_s = p["sweep_speeds"] if speeds is None else speeds, p["sweep_rest_s"] if rest_s is None else rest_s
         w, h = screen_size
-        a = np.array([0.1 * w, 0.12 * h])
+        cover = None if cover is None else np.array(cover, float)
+        a = np.array([0.1 * w, 0.12 * h]) if cover is None else self._least_covered_start(rng, cover, screen_size)
         segs, t = [(0.0, 1.5, a, a)], 1.5
         while t < duration_s + 3:
-            while True:
-                b = np.array([(0.07 + 0.86 * rng.random()) * w, (0.1 + 0.8 * rng.random()) * h])
-                if np.hypot(*(b - a)) >= p["sweep_min_px"]:
-                    break
+            if cover is None:
+                while True:
+                    b = np.array([(0.07 + 0.86 * rng.random()) * w, (0.1 + 0.8 * rng.random()) * h])
+                    if np.hypot(*(b - a)) >= p["sweep_min_px"]:
+                        break
+            else:
+                b = self._least_covered_end(a, rng, cover, screen_size)
             d = max(1.0, np.hypot(*(b - a)) / rng.choice(speeds))
+            if cover is not None and t < duration_s:  # the lead-in and the tail past the end give no frame
+                e = (1 - np.cos(np.pi * np.linspace(0, 1, max(int(d * fps), 2)))) / 2
+                add_cover(cover, np.vstack([a + (b - a) * e[:, None], np.tile(b, (int(rest_s * fps), 1))]), screen_size)
             segs += [(t, t + d, a, b), (t + d, t + d + rest_s, b, b)]
             t += d + rest_s
             a = b
@@ -402,6 +429,29 @@ class SweepPath:
         self.t0 = np.array([s[0] for s in segs])
         self.a = np.array([s[2] for s in segs])
         self.b = np.array([s[3] for s in segs])
+
+    @staticmethod
+    def _least_covered_start(rng, cover, screen_size) -> np.ndarray:
+        """Centre (a little jittered) of the emptiest cell: the dot waits there during the lead-in, which gives no frame."""
+        n, (w, h) = cover.shape[0], screen_size
+        i, j = divmod(int(rng.choice(np.flatnonzero(cover.ravel() <= cover.min() + 1e-9))), n)
+        x, y = (np.array([j, i]) + 0.5 + rng.uniform(-0.25, 0.25, 2)) / n * [w, h]
+        return np.array([np.clip(x, 0.05 * w, 0.95 * w), np.clip(y, 0.06 * h, 0.94 * h)])
+
+    @staticmethod
+    def _least_covered_end(a, rng, cover, screen_size) -> np.ndarray:
+        w, h = screen_size
+        target = PROTO["cover_target"]
+        best, score = np.array([w, h]) - a, -1.0  # (the opposite point if no candidate is far enough: impossible on a real screen)
+        for _ in range(PROTO["cover_candidates"]):
+            b = np.array([(0.05 + 0.9 * rng.random()) * w, (0.06 + 0.88 * rng.random()) * h])
+            if np.hypot(*(b - a)) < PROTO["sweep_min_px"]:
+                continue
+            i, j = _cells(a + (b - a) * np.linspace(0, 1, 25)[:, None], screen_size, cover.shape[0])
+            deficit = (np.maximum(target - cover[i, j], 0) / target) ** 2  # squared: a nearly empty cell weighs more than a half-full one
+            if (sc := deficit.mean() + 0.5 * deficit[-1]) > score:
+                best, score = b, sc
+        return best
 
     def target_at(self, t) -> np.ndarray:
         t = np.atleast_1d(np.asarray(t, float))

@@ -137,3 +137,12 @@ def test_blink_mask_masks_long_closures_and_ignores_missing_face():
     ear[(t > 6) & (t < 6.5)] = np.nan  # no face: neither a blink nor a reason to mask the neighbours
     m = blink_mask(t, ear)
     assert m[(t > 3.0) & (t < 4.0)].all() and not m[t < 2.7].any() and not m[t > 4.4].any()
+
+
+def test_face_crop_is_centred_square_and_pads_outside_the_image():
+    from gazetrack.dl import face_crop
+
+    frame = np.full((100, 200, 3), 255, np.uint8)
+    pts = np.array([[170.0, 50.0], [210.0, 90.0]])  # face box across the right edge: its right quarter is outside
+    crop = face_crop(frame, pts, size=64, margin=1.0)
+    assert crop.shape == (64, 64, 3) and crop[32, 8].min() == 255 and crop[32, 60].max() == 0  # image inside, black padding outside

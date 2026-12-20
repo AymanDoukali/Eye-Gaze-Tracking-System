@@ -9,3 +9,4 @@ notes.txt
 mlflow.db
 mlruns/
 docs/
+models/l2cs/

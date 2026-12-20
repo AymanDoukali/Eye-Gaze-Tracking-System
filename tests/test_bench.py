@@ -117,3 +117,17 @@ def test_cached_computes_once(tmp_path, monkeypatch):
     calls = []
     assert bench.cached("a b/c", lambda: calls.append(1) or 41) == 41
     assert bench.cached("a b/c", lambda: calls.append(1) or 99) == 41 and len(calls) == 1
+
+
+def test_residual_of_keeps_the_linear_extrapolation_and_learns_the_bend():
+    from sklearn.kernel_ridge import KernelRidge
+
+    from gazetrack.regressors import ResidualOf, Subsampled
+
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, (400, 1))
+    y = 3 * X[:, 0] + 0.5 * np.sin(4 * X[:, 0])
+    m = ResidualOf(Subsampled(KernelRidge(kernel="rbf", gamma=2.0, alpha=0.01), max_points=200)).fit(X, y)
+    assert np.abs(m.predict(X) - y).mean() < 0.05  # the sine is learned
+    far = m.predict([[8.0]])[0]
+    assert abs(far - 3 * 8.0) < 2.0  # far outside the range the corrector falls back to the ridge line

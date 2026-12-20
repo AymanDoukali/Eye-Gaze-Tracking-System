@@ -41,3 +41,26 @@ class ResidualOf(RegressorMixin, BaseEstimator):
 
     def predict(self, X):
         return self.base_.predict(X) + self.corrector_.predict(self.scaler_.transform(X))
+
+
+class MLPEnsemble(RegressorMixin, BaseEstimator):
+    """Mean of `n_seeds` MLPs that differ by their initialisation only (lbfgs: deterministic given the seed): removes the
+    run-to-run noise of a small net, which on ~40 groups would otherwise read as a model difference."""
+
+    def __init__(self, hidden=(16,), alpha: float = 10.0, activation: str = "tanh", n_seeds: int = 3, max_iter: int = 500):
+        self.hidden, self.alpha, self.activation, self.n_seeds, self.max_iter = hidden, alpha, activation, n_seeds, max_iter
+
+    def fit(self, X, y):
+        import warnings
+
+        from sklearn.exceptions import ConvergenceWarning
+        from sklearn.neural_network import MLPRegressor
+
+        with warnings.catch_warnings():  # lbfgs stopping early on a small fold is harmless
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            self.nets_ = [MLPRegressor(hidden_layer_sizes=self.hidden, activation=self.activation, alpha=self.alpha, solver="lbfgs",
+                                       max_iter=self.max_iter, random_state=s).fit(X, y) for s in range(self.n_seeds)]
+        return self
+
+    def predict(self, X):
+        return np.mean([n.predict(X) for n in self.nets_], axis=0)

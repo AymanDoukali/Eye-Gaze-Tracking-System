@@ -131,3 +131,13 @@ def test_residual_of_keeps_the_linear_extrapolation_and_learns_the_bend():
     assert np.abs(m.predict(X) - y).mean() < 0.05  # the sine is learned
     far = m.predict([[8.0]])[0]
     assert abs(far - 3 * 8.0) < 2.0  # far outside the range the corrector falls back to the ridge line
+
+
+def test_mlp_ensemble_is_deterministic_and_fits_a_curve():
+    from gazetrack.regressors import MLPEnsemble
+
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, (300, 1))
+    y = np.sin(3 * X[:, 0])
+    a, b = MLPEnsemble((8,), alpha=0.01).fit(X, y), MLPEnsemble((8,), alpha=0.01).fit(X, y)
+    assert np.allclose(a.predict(X), b.predict(X)) and np.abs(a.predict(X) - y).mean() < 0.1

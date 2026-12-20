@@ -12,6 +12,7 @@ import pickle
 import re
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -237,6 +238,25 @@ def adopt(a: Result, b: Result, a_b: Result, b_b: Result) -> dict:
     vetoed = veto(a_b, b_b)
     return {"delta": delta, "lo": lo, "hi": hi, "veto": vetoed, "p90_ok": b.p90 <= a.p90,
             "adopt": hi < 0 and not vetoed and b.p90 <= a.p90}
+
+
+def attach_l2cs(ds: Dataset, session_path, pca=None, k: int = 32):
+    """Adds the frozen L2CS-Net variables (scripts/dl_features.py) to `ds.feat`, joined on the exact frame time:
+    l2cs_pitch / l2cs_yaw (radians), their tangents, and `l2cs_pc00..` the first k principal components of the 2048-d
+    descriptor. The PCA uses no labels; fit it on the training rows once and pass it back in for the hold-out rows."""
+    from sklearn.decomposition import PCA
+
+    session_path = Path(session_path)
+    z = np.load(DATA_DIR / "cache-training" / f"l2cs-{session_path.stem.removeprefix('calibration-')}.npz")
+    ts = np.load(session_path)["frm_t"][z["rows"]]
+    j = np.searchsorted(ts, ds.t)
+    assert (j < len(ts)).all() and (ts[j] == ds.t).all(), "some rows have no L2CS features (rerun scripts/dl_features.py)"
+    pitch, yaw = np.deg2rad(z["pitch"][j]), np.deg2rad(z["yaw"][j])
+    ds.feat.update(l2cs_pitch=pitch, l2cs_yaw=yaw, l2cs_tan_pitch=np.tan(pitch), l2cs_tan_yaw=np.tan(yaw))
+    feat = z["feat"][j].astype(np.float32)
+    pca = pca or make_pipeline(StandardScaler(), PCA(k, random_state=0)).fit(feat)
+    ds.feat.update({f"l2cs_pc{i:02d}": c for i, c in enumerate(pca.transform(feat).T)})
+    return pca
 
 
 def holdout_predictions(make, train: Dataset, hold: Dataset, names) -> pd.DataFrame:

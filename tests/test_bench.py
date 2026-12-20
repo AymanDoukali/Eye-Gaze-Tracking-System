@@ -157,3 +157,22 @@ def test_holdout_prediction_is_one_row_per_trial_and_read_once(tmp_path, monkeyp
     assert np.abs(r.px - r.tx).max() < 20 and np.abs(r.py - r.ty).max() < 20
     bench.read_holdout("t", make, tr, hold, (["signal"], ["signal"]))
     assert (tmp_path / "cache-training" / "holdout_reads.log").read_text().count("\n") == 1  # second call did not read again
+
+
+def test_attach_l2cs_joins_on_frame_time_and_pca_is_label_free(tmp_path, monkeypatch):
+    from gazetrack import bench
+
+    monkeypatch.setattr(bench, "DATA_DIR", tmp_path)
+    (tmp_path / "cache-training").mkdir()
+    rng = np.random.default_rng(0)
+    frm_t = np.arange(10.0) / 30
+    np.savez(tmp_path / "calibration-s1.npz", frm_t=frm_t)
+    rows = np.array([1, 3, 4, 8])
+    np.savez(tmp_path / "cache-training" / "l2cs-s1.npz", rows=rows, pitch=np.array([0, 10, 20, 30.0]), yaw=np.array([5, 5, 5, 5.0]),
+             feat=rng.standard_normal((4, 12)).astype(np.float16))
+    ds = Dataset({}, np.zeros((3, 2)), frm_t[[3, 4, 8]], np.zeros(3, int), np.array(["fixation"] * 3), np.array([1.0, 1.0]))
+    pca = bench.attach_l2cs(ds, tmp_path / "calibration-s1.npz", k=2)
+    assert np.allclose(np.rad2deg(ds.feat["l2cs_pitch"]), [10, 20, 30]) and "l2cs_pc01" in ds.feat
+    hold = Dataset({}, np.zeros((1, 2)), frm_t[[1]], np.zeros(1, int), np.array(["val"]), np.array([1.0, 1.0]))
+    bench.attach_l2cs(hold, tmp_path / "calibration-s1.npz", pca=pca)  # projected with the training PCA, not refitted
+    assert np.isclose(np.rad2deg(hold.feat["l2cs_pitch"][0]), 0)

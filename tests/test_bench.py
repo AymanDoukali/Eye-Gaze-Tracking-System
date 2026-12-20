@@ -141,3 +141,19 @@ def test_mlp_ensemble_is_deterministic_and_fits_a_curve():
     y = np.sin(3 * X[:, 0])
     a, b = MLPEnsemble((8,), alpha=0.01).fit(X, y), MLPEnsemble((8,), alpha=0.01).fit(X, y)
     assert np.allclose(a.predict(X), b.predict(X)) and np.abs(a.predict(X) - y).mean() < 0.1
+
+
+def test_holdout_prediction_is_one_row_per_trial_and_read_once(tmp_path, monkeypatch):
+    from gazetrack import bench
+
+    monkeypatch.setattr(bench, "DATA_DIR", tmp_path)
+    tr, rng = _dataset(), np.random.default_rng(1)
+    sig = rng.uniform(-1, 1, 3)
+    hold = Dataset({"signal": np.repeat(sig, 10), "lure": rng.standard_normal(30)}, np.c_[np.repeat(500 + 400 * sig, 10), np.full(30, 500.0)],
+                   np.arange(30.0), np.repeat([100, 101, 102], 10), np.array(["val"] * 20 + ["drift"] * 10), np.array([1000.0, 1000.0]))
+    make = (lambda g, t: ridge(1.0),) * 2
+    r = bench.read_holdout("t", make, tr, hold, (["signal"], ["signal"]))
+    assert list(r.index) == [100, 101, 102] and list(r.split) == ["val", "val", "drift"]
+    assert np.abs(r.px - r.tx).max() < 20 and np.abs(r.py - r.ty).max() < 20
+    bench.read_holdout("t", make, tr, hold, (["signal"], ["signal"]))
+    assert (tmp_path / "cache-training" / "holdout_reads.log").read_text().count("\n") == 1  # second call did not read again

@@ -43,20 +43,25 @@ class Dataset:
         return np.column_stack([self.feat[n] for n in names])
 
 
-def load_dataset(path, lag_s: float = LAG_PRIOR_S, rho: float | None = None, glitch: bool = True) -> Dataset:
+HOLDOUT_SPLITS = ("val", "val_free", "drift")  # the 17 targets no choice of the feature engineering was based on
+
+
+def load_dataset(path, lag_s: float = LAG_PRIOR_S, rho: float | None = None, glitch: bool = True, splits=("train",)) -> Dataset:
     """`rho`, `glitch`: see session.labelled_frames. Rows of one session only differ between recipes by being kept or not,
     so `load_dataset(path, rho=-1, glitch=False)` is the superset every recipe is a mask of (`recipe_mask`)."""
     from gazetrack.features import EXTRA_NAMES, FEATURE_NAMES
 
     s = load_session3(path)
     lf = labelled_frames(s, lag_s, rho, glitch)
-    m = lf["usable"] & (lf["split"] == "train")
+    m = lf["usable"] & np.isin(lf["split"], splits)
     F = np.c_[lf["X"], lf["extra"]]
     feat = {n: F[m, j] for j, n in enumerate((*FEATURE_NAMES, *EXTRA_NAMES))}
     face = np.flatnonzero(m)
     feat.update({k: v for k, v in axis_features(s["frm_points"][face], s["frm_pose"][face], feat["ear"]).items() if k != "ear"})
     t, kind = lf["t"][m], lf["kind"][m]
     group = lf["trial"][m].copy()
+    if tuple(splits) != ("train",):  # hold-out: the unit is the trial, the "kind" is its split
+        return Dataset(feat, lf["Y"][m], t, group, lf["split"][m], s["S"])
     for j, k in enumerate(SWEEP_KINDS):
         sw = kind == k
         if sw.any():
@@ -232,6 +237,36 @@ def adopt(a: Result, b: Result, a_b: Result, b_b: Result) -> dict:
     vetoed = veto(a_b, b_b)
     return {"delta": delta, "lo": lo, "hi": hi, "veto": vetoed, "p90_ok": b.p90 <= a.p90,
             "adopt": hi < 0 and not vetoed and b.p90 <= a.p90}
+
+
+def holdout_predictions(make, train: Dataset, hold: Dataset, names) -> pd.DataFrame:
+    """Fit both axes on `train` (the whole training split), predict the median of each hold-out trial.
+    Columns: split, tx, ty, px, py. One row per trial. Read each configuration ONCE (see `read_holdout`)."""
+    out = {}
+    for axis in (0, 1):
+        n = names[axis]
+        model = make[axis](train.group, train.t)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pred = model.fit(train.X(n), train.y[:, axis] / train.screen[axis]).predict(hold.X(n)) * train.screen[axis]
+        out[axis] = pd.Series(pred).groupby(hold.group).median()
+    rows = pd.DataFrame({"split": pd.Series(hold.kind).groupby(hold.group).first(),
+                         "tx": pd.DataFrame(hold.y).groupby(hold.group)[0].first(), "ty": pd.DataFrame(hold.y).groupby(hold.group)[1].first(),
+                         "px": out[0], "py": out[1]})
+    return rows
+
+
+def read_holdout(label: str, make, train: Dataset, hold: Dataset, names) -> pd.DataFrame:
+    """`holdout_predictions`, memorised by `label`: the hold-out is looked at once per configuration, a re-run of the
+    notebook returns the stored numbers and cannot be used to tune against them. Every read is appended to
+    data/cache-training/holdout_reads.log."""
+    def read():
+        path = DATA_DIR / "cache-training" / "holdout_reads.log"
+        path.parent.mkdir(exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{pd.Timestamp.now():%Y-%m-%d %H:%M:%S} {label}\n")
+        return holdout_predictions(make, train, hold, names)
+    return cached(f"holdout_{label}", read)
 
 
 def evaluate(label: str, make, ds: Dataset, names, axis: int, seeds=range(5), params: dict | None = None, log: bool = True,

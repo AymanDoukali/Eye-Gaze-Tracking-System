@@ -118,21 +118,30 @@ class Result:
                 **{f"kind_{k}": v for k, v in self.by_kind().items()}}
 
 
-def _fit_predict(make, ds: Dataset, X, yn, tr, te, axis):
+def joint(estimator):
+    """Marks a 2-output estimator (x and y together, like the production MLP): it is fitted on both axes, scored on one."""
+    estimator.joint = True
+    return estimator
+
+
+def _fit_predict(make, ds: Dataset, X, tr, te, axis):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model = make(ds.group[tr], ds.t[tr]).fit(X[tr], yn[tr])
-        return model.predict(X[te]) * ds.screen[axis]
+        model = make(ds.group[tr], ds.t[tr])
+        both = getattr(model, "joint", False)
+        Y = ds.y / ds.screen
+        pred = model.fit(X[tr], Y[tr] if both else Y[tr, axis]).predict(X[te])
+        return (pred[:, axis] if both else pred) * ds.screen[axis]
 
 
 def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=range(5)) -> Result:
     """Scheme A. Each group is tested once per seed; its errors are averaged over the seeds."""
-    X, yn = ds.X(names), ds.y[:, axis] / ds.screen[axis]
+    X = ds.X(names)
     per_seed = []
     for seed in seeds:
         err = np.full(len(X), np.nan)
         for tr, te in grouped_folds(ds.group, ds.t, k=k, purge_s=PURGE_S, seed=seed):
-            err[te] = abs(_fit_predict(make, ds, X, yn, tr, te, axis) - ds.y[te, axis])
+            err[te] = abs(_fit_predict(make, ds, X, tr, te, axis) - ds.y[te, axis])
         per_seed.append(pd.Series(err).groupby(ds.group).median())
     g = pd.concat(per_seed, axis=1).mean(axis=1)
     kind_of = pd.Series(ds.kind).groupby(ds.group).first().loc[g.index]
@@ -141,12 +150,12 @@ def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=ran
 
 def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS) -> Result:
     """Scheme B. Train on every other protocol, test on the one held out (no purge needed: no shared time)."""
-    X, yn = ds.X(names), ds.y[:, axis] / ds.screen[axis]
+    X = ds.X(names)
     err = np.full(len(X), np.nan)
     for k in kinds:
         te = np.flatnonzero(ds.kind == k)
         if len(te):
-            err[te] = abs(_fit_predict(make, ds, X, yn, np.flatnonzero(ds.kind != k), te, axis) - ds.y[te, axis])
+            err[te] = abs(_fit_predict(make, ds, X, np.flatnonzero(ds.kind != k), te, axis) - ds.y[te, axis])
     ok = ~np.isnan(err)
     g = pd.Series(err[ok]).groupby(ds.group[ok]).median()
     kind_of = pd.Series(ds.kind[ok]).groupby(ds.group[ok]).first().loc[g.index]
@@ -172,6 +181,16 @@ def adopt(a: Result, b: Result, a_b: Result, b_b: Result) -> dict:
     vetoed = veto(a_b, b_b)
     return {"delta": delta, "lo": lo, "hi": hi, "veto": vetoed, "p90_ok": b.p90 <= a.p90,
             "adopt": hi < 0 and not vetoed and b.p90 <= a.p90}
+
+
+def evaluate(label: str, make, ds: Dataset, names, axis: int, seeds=range(5), params: dict | None = None, log: bool = True):
+    """Both schemes for one configuration; one MLflow run. Returns (scheme A result, scheme B result)."""
+    a, b = repeated_group_cv(make, ds, names, axis, seeds=seeds), leave_one_kind_out(make, ds, names, axis)
+    if log:
+        log_run(f"{label}/{'xy'[axis]}", {"axis": "xy"[axis], "n_vars": len(names), "vars": ",".join(names), **(params or {})},
+                {**{f"A_{k}": v for k, v in a.summary().items()}, **{f"B_{k}": v for k, v in b.kind_frames.items()},
+                 "B_mean": b.kind_frames.mean()}, {"phase": label.split("/")[0]})
+    return a, b
 
 
 def log_run(name: str, params: dict, metrics: dict, tags: dict | None = None) -> None:

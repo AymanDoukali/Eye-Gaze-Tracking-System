@@ -6,6 +6,8 @@ from gazetrack.bench import (
     Result,
     Tuned,
     adopt,
+    evaluate,
+    joint,
     leave_one_kind_out,
     paired_delta,
     repeated_group_cv,
@@ -59,3 +61,12 @@ def test_paired_delta_sign_and_veto_and_adopt():
     assert veto(a, better) == [] and veto(a, extrapolates) == ["head"]
     assert adopt(a, better, a, better)["adopt"] and not adopt(a, extrapolates, a, extrapolates)["adopt"]
     assert not adopt(a, a, a, a)["adopt"]  # no gain: the interval contains 0
+
+
+def test_joint_estimator_is_fitted_on_both_axes_and_scored_on_one():
+    from sklearn.linear_model import Ridge
+
+    ds = _dataset()
+    ds.y[:, 1] = 1000 - ds.y[:, 0]  # y is a function of the same signal
+    a, b = evaluate("test/joint", lambda g, t: joint(Ridge(alpha=1e-6)), ds, ["signal"], 1, seeds=range(1), log=False)
+    assert a.essai < 20 and b.kind_frames.max() < 40

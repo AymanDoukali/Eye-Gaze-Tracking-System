@@ -17,9 +17,11 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "ipykernel>=7.4.0",
     "mlflow>=3.18.2",
+    "nbconvert>=7.18.0",
     "pytest>=8",
- "ruff>=0.5",
+    "ruff>=0.5",
 ]
 
 [build-system]

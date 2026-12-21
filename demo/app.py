@@ -21,7 +21,7 @@ import numpy as np
 from screeninfo import get_monitors
 
 from gazetrack import GazeModel, GazeTracker
-from gazetrack.axis_model import CONFIGS, DEFAULT, PerAxisModel, l2cs_missing
+from gazetrack.axis_model import CONFIGS, DEFAULT, PerAxisModel, l2cs_missing, student_missing
 from gazetrack.camera import Webcam
 from gazetrack.camera_tune import tune
 from gazetrack.config import (
@@ -302,10 +302,10 @@ def menu(screen, title, options, notes=(), selected=0):
             return k - ord("1")
 
 
-def choose_configs(screen, keys, notes=()):
+def choose_configs(screen, keys, notes=(), defaults=(DEFAULT, DEFAULT)):
     """Two columns, x and y, each with the model configurations. Left/Right switch column, Up/Down change the
     configuration, Enter validates. Returns (config of x, config of y), or None on Echap."""
-    pick, side = [keys.index(DEFAULT) if DEFAULT in keys else 0] * 2, 0
+    pick, side = [keys.index(d) if d in keys else 0 for d in defaults], 0
     while True:
         canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
         text(canvas, ["Demo : configuration des modeles"], y0=screen[1] // 6, scale=1.2)
@@ -393,10 +393,10 @@ def main():
                 elif mode == "demo":
                     path = (last_session(folder, screen, "complete") or last_session(folder, screen))[0]
                     keys = [k for k, c in CONFIGS.items() if not c.network]
-                    why = l2cs_missing(path)
-                    if why is None:
-                        keys.append("l2cs")
-                    chosen = choose_configs(screen, keys, notes=[f"Entrainement sur {path.name}", *([f"L2CS : {why}"] if why else [])])
+                    gaps = {"student": student_missing(), "l2cs": l2cs_missing(path)}
+                    keys += [k for k, why in gaps.items() if why is None]
+                    chosen = choose_configs(screen, keys, notes=[f"Entrainement sur {path.name}", *[f"{k} : {why}" for k, why in gaps.items() if why]],
+                                           defaults=(DEFAULT, "student"))  # the student helps y (ho17 118 vs 129 px), not x
                     if chosen is None:
                         mode = "menu"
                         continue

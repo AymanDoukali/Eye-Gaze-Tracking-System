@@ -176,3 +176,14 @@ def test_attach_l2cs_joins_on_frame_time_and_pca_is_label_free(tmp_path, monkeyp
     hold = Dataset({}, np.zeros((1, 2)), frm_t[[1]], np.zeros(1, int), np.array(["val"]), np.array([1.0, 1.0]))
     bench.attach_l2cs(hold, tmp_path / "calibration-s1.npz", pca=pca)  # projected with the training PCA, not refitted
     assert np.isclose(np.rad2deg(hold.feat["l2cs_pitch"][0]), 0)
+
+
+def test_attach_student_joins_on_frame_time(tmp_path, monkeypatch):
+    from gazetrack import bench, dl
+
+    frm_t = np.arange(10.0) / 30
+    np.savez(tmp_path / "calibration-s1.npz", frm_t=frm_t)
+    monkeypatch.setattr(dl, "student_angles", lambda path: (np.array([1, 3, 4, 8]), np.array([0, 10, 20, 30.0]), np.array([5, 6, 7, 8.0])))
+    ds = Dataset({}, np.zeros((3, 2)), frm_t[[3, 4, 8]], np.zeros(3, int), np.array(["fixation"] * 3), np.array([1.0, 1.0]))
+    bench.attach_student(ds, tmp_path / "calibration-s1.npz")
+    assert np.allclose(np.rad2deg(ds.feat["student_pitch"]), [10, 20, 30]) and np.allclose(np.rad2deg(ds.feat["student_yaw"]), [6, 7, 8])

@@ -65,3 +65,105 @@ def l2cs_forward(net, crops_rgb: np.ndarray, batch: int = 16):
             for o, v in zip(out, net((x - mean) / std), strict=True):
                 o.append(v.numpy())
     return tuple(np.concatenate(o) for o in out)
+
+
+# ---- fast student: a small network that imitates the teacher above (real time on CPU) -------------------------------------
+STUDENT_PATH = ROOT / "models" / "student" / "student_resnet18.safetensors"
+STUDENT_IMAGENET_PATH = ROOT / "models" / "student" / "resnet18_imagenet.safetensors"  # timm/resnet18.a1_in1k, init of the training
+STUDENT_SIZE = 192  # face crop side in px: ~25 ms per frame on 4 CPU threads (the teacher needs 448 px, 220 ms)
+
+
+def load_student(path=STUDENT_PATH, imagenet=False):
+    """ResNet18 -> (pitch, yaw) in degrees. The target mean / std live in the weights (buffers `mu`, `sd`), so the net answers in
+    degrees. `imagenet=True`: the untrained network, backbone initialised from ImageNet (start of scripts/train_student.py)."""
+    import torch
+    import torchvision
+    from safetensors.torch import load_file
+
+    class Student(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.backbone = torchvision.models.resnet18()
+            self.backbone.fc = torch.nn.Linear(512, 2)
+            self.register_buffer("mu", torch.zeros(2))
+            self.register_buffer("sd", torch.ones(2))
+
+        def forward(self, x):  # x (n, 3, S, S) ImageNet-normalised -> (n, 2) normalised; `.degrees(x)` for the angles
+            return self.backbone(x)
+
+        def degrees(self, x):
+            return self(x) * self.sd + self.mu
+
+    net = Student()
+    if imagenet:
+        state = {k: v for k, v in load_file(str(STUDENT_IMAGENET_PATH)).items() if not k.startswith("fc.")}
+        missing = net.backbone.load_state_dict(state, strict=False)
+        assert not missing.unexpected_keys and set(missing.missing_keys) == {"fc.weight", "fc.bias"}, missing
+    else:
+        net.load_state_dict(load_file(str(path)))
+    return net.eval()
+
+
+def student_forward(net, crops_rgb: np.ndarray, batch: int = 32):
+    """crops_rgb (n, S, S, 3) uint8 -> pitch (n,), yaw (n,) in degrees."""
+    import torch
+
+    mean = torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(crops_rgb), batch):
+            x = torch.from_numpy(crops_rgb[i:i + batch]).permute(0, 3, 1, 2).float() / 255
+            out.append(net.degrees((x - mean) / std).numpy())
+    out = np.concatenate(out)
+    return out[:, 0], out[:, 1]
+
+
+def session_frames(s: dict, path, rows):
+    """Yields (position in `rows`, BGR video frame) for the frame rows `rows` of a schema-3 session, in video order.
+    The k-th written capture row is the k-th frame of the .avi (alignment checked in scripts/dl_features.py)."""
+    from pathlib import Path
+
+    cap = s["cap"]
+    video_frame = np.cumsum(cap[:, 3] == 1) - 1
+    row_of_idx = {int(i): r for r, i in enumerate(cap[:, 0])}
+    k_of_row = np.array([video_frame[row_of_idx[int(s["frm_idx"][r])]] for r in rows])
+    video, k = cv2.VideoCapture(str(Path(path).with_suffix(".avi"))), -1
+    for i in np.argsort(k_of_row):
+        while k < k_of_row[i]:
+            assert video.grab(), f"video ends at frame {k}"
+            k += 1
+        ok, frame = video.retrieve()
+        assert ok
+        yield int(i), frame
+
+
+def student_cache_path(session_path):
+    from gazetrack.config import DATA_DIR
+
+    return DATA_DIR / "cache-training" / f"student-{session_path.stem.removeprefix('calibration-')}.npz"
+
+
+def student_angles(session_path, progress=None):
+    """Student pitch / yaw (degrees) of the usable frames of a session, computed from its video once and cached in
+    data/cache-training/student-<stamp>.npz. Returns (rows, pitch, yaw)."""
+    from pathlib import Path
+
+    from gazetrack.session import labelled_frames, load_session3
+
+    session_path = Path(session_path)
+    out = student_cache_path(session_path)
+    if out.exists():
+        z = np.load(out)
+        return z["rows"], z["pitch"], z["yaw"]
+    s = load_session3(session_path)
+    rows = np.flatnonzero(labelled_frames(s)["usable"])
+    net = load_student()
+    pitch, yaw = np.zeros(len(rows), np.float32), np.zeros(len(rows), np.float32)
+    for n, (i, frame) in enumerate(session_frames(s, session_path, rows)):
+        pitch[i:i + 1], yaw[i:i + 1] = student_forward(net, face_crop(frame, s["frm_points"][rows[i]], STUDENT_SIZE)[None])
+        if progress and n % 100 == 0:
+            progress(n, len(rows))
+    out.parent.mkdir(exist_ok=True)
+    np.savez(out, rows=rows, pitch=pitch, yaw=yaw)
+    return rows, pitch, yaw

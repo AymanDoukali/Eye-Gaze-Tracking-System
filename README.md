@@ -37,9 +37,11 @@ uv run python scripts/export_dataset.py   # CSV of every frame / validation poin
 The menu opens with the session. **Complete calibration** (~3.5 min); **quick calibration** (~1.5 min, offered once the profile
 has a complete session on this screen); **demo**: a second menu picks, for x and for y separately, a model configuration
 (`gazetrack/axis_model.py`: ridge on the retained variables, ridge on the 6 base variables, ridge + boosting, production MLP,
-and ridge + L2CS-Net angles when torch, the weights and `scripts/dl_features.py` features of that session are there; the network
-runs at ~3 frames/s on CPU). The models are trained in a few seconds (boosting/MLP: 15-30 s) on the profile's last complete
-session, nothing is saved. A calibration is followed by the live dot; `m` goes back to the menu.
+ridge + the **student** network's angles, ridge + the L2CS-Net teacher's angles). The student (ResNet18, 192 px, `gazetrack/dl.py`)
+imitates L2CS-Net in 22 ms per frame: the whole live loop runs at ~28 frames/s. It needs the `dl` group, `models/student/`
+(`scripts/distill_data.py` then `scripts/train_student.py`, ~1 h of CPU) and, the first time on a session, ~2 min to read its video.
+The teacher needs 0.3 s per frame and the cache of `scripts/dl_features.py`. Models are trained in a few seconds (boosting/MLP: 15-30 s)
+on the profile's last complete session, nothing is saved. A calibration is followed by the live dot; `m` goes back to the menu.
 Steps: 0 preparation (preview + five lights: face, distance, centring, light, frame rate; 2.5 s on the centre for the noise floor;
 5 requested blinks), 1 fixations (25 points + 8 never-learned validation points, each accepted automatically only when the
 eye really landed, stayed still and is where the fast model expects it), 2 head moves with the eyes held on a point,

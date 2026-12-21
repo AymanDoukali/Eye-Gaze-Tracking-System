@@ -259,6 +259,18 @@ def attach_l2cs(ds: Dataset, session_path, pca=None, k: int = 32):
     return pca
 
 
+def attach_student(ds: Dataset, session_path):
+    """Adds `student_pitch` / `student_yaw` (radians): the fast student network's angles (dl.student_angles), joined on the frame row."""
+    from gazetrack.dl import student_angles
+
+    session_path = Path(session_path)
+    rows, pitch, yaw = student_angles(session_path)
+    ts = np.load(session_path)["frm_t"][rows]
+    j = np.searchsorted(ts, ds.t)
+    assert (j < len(ts)).all() and (ts[j] == ds.t).all(), "some rows have no student angles"
+    ds.feat.update(student_pitch=np.deg2rad(pitch[j]), student_yaw=np.deg2rad(yaw[j]))
+
+
 def holdout_predictions(make, train: Dataset, hold: Dataset, names) -> pd.DataFrame:
     """Fit both axes on `train` (the whole training split), predict the median of each hold-out trial.
     Columns: split, tx, ty, px, py. One row per trial. Read each configuration ONCE (see `read_holdout`)."""

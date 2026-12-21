@@ -15,7 +15,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from gazetrack.bench import Dataset, Tuned, attach_l2cs, load_dataset, ridge
+from gazetrack.bench import Dataset, Tuned, attach_l2cs, attach_student, load_dataset, ridge
 from gazetrack.config import DATA_DIR, PURGE_S
 from gazetrack.features import FEATURE_NAMES, X_NAMES, Y_NAMES, axis_features
 from gazetrack.model import GazeModel
@@ -24,6 +24,7 @@ from gazetrack.session import grouped_folds
 
 ELLIPSE_COV_SCALE = 1.21  # = 1.10 ** 2: the out-of-fold residuals of a calibration are a little optimistic (step 4.3)
 L2CS_NAMES = ("l2cs_pitch", "l2cs_yaw")
+STUDENT_NAMES = ("student_pitch", "student_yaw")
 HGB_GRID = {"max_depth": [2, 3], "learning_rate": [0.03, 0.1]}
 
 
@@ -37,7 +38,7 @@ class AxisConfig:
     label: str
     names: Callable[[int], tuple]       # axis -> variables
     make: Callable                      # (group, t) -> estimator, fitted on one normalised axis
-    network: bool = False               # needs the L2CS network (slow, optional dependency)
+    network: str | None = None          # "l2cs" (teacher, slow) or "student" (fast): a network adds two variables, optional dependency
 
 
 CONFIGS = {
@@ -48,9 +49,21 @@ CONFIGS = {
     "mlp6": AxisConfig("MLP 32 unites, 6 variables (production)", lambda a: FEATURE_NAMES,
                        lambda g, t: make_pipeline(StandardScaler(), MLPEnsemble(hidden=(32,), alpha=10.0))),
     "l2cs": AxisConfig("Ridge + reseau L2CS (lent, ~3 i/s)", lambda a: ((X_NAMES, Y_NAMES)[a] + L2CS_NAMES),
-                       lambda g, t: ridge(1.0), network=True),
+                       lambda g, t: ridge(1.0), network="l2cs"),
+    "student": AxisConfig("Ridge + reseau eleve (temps reel)", lambda a: ((X_NAMES, Y_NAMES)[a] + STUDENT_NAMES),
+                          lambda g, t: ridge(1.0), network="student"),
 }
 DEFAULT = "ridge"
+
+
+def student_missing() -> str | None:
+    from gazetrack.dl import STUDENT_PATH
+
+    if importlib.util.find_spec("torch") is None:
+        return "torch absent (uv sync --group dl)"
+    if not STUDENT_PATH.exists():
+        return "reseau eleve absent (scripts/train_student.py)"
+    return None
 
 
 def l2cs_missing(session_path) -> str | None:
@@ -77,13 +90,16 @@ class PerAxisModel(GazeModel):
         self.config_names = (config_x, config_y)
         self.configs = tuple(CONFIGS[c] for c in self.config_names)
         self.models = [None, None]
-        self._net = None
+        self._nets = {}
 
     @classmethod
     def from_session(cls, path, config_x: str = DEFAULT, config_y: str = DEFAULT) -> PerAxisModel:
         ds = load_dataset(path)
-        if any(CONFIGS[c].network for c in (config_x, config_y)):
+        nets = {CONFIGS[c].network for c in (config_x, config_y)}
+        if "l2cs" in nets:
             attach_l2cs(ds, path)
+        if "student" in nets:
+            attach_student(ds, path)
         return cls(ds.screen, config_x, config_y).fit_dataset(ds)
 
     def fit_dataset(self, ds: Dataset, k: int = 8) -> PerAxisModel:
@@ -110,12 +126,19 @@ class PerAxisModel(GazeModel):
         face = feats.raw
         v = dict(zip(FEATURE_NAMES, feats.vector, strict=True))
         v.update({k: float(a[0]) for k, a in axis_features(face.points[None], face.pose[None], np.array([feats.ear])).items()})
-        if any(c.network for c in self.configs):
+        nets = {c.network for c in self.configs}
+        if "l2cs" in nets:
             from gazetrack.dl import face_crop, l2cs_forward, load_l2cs
 
-            self._net = self._net or load_l2cs()
-            pitch, yaw, _ = l2cs_forward(self._net, face_crop(frame, face.points)[None])
+            self._nets["l2cs"] = self._nets.get("l2cs") or load_l2cs()
+            pitch, yaw, _ = l2cs_forward(self._nets["l2cs"], face_crop(frame, face.points)[None])
             v.update(l2cs_pitch=float(np.deg2rad(pitch[0])), l2cs_yaw=float(np.deg2rad(yaw[0])))
+        if "student" in nets:
+            from gazetrack.dl import STUDENT_SIZE, face_crop, load_student, student_forward
+
+            self._nets["student"] = self._nets.get("student") or load_student()
+            pitch, yaw = student_forward(self._nets["student"], face_crop(frame, face.points, STUDENT_SIZE)[None])
+            v.update(student_pitch=float(np.deg2rad(pitch[0])), student_yaw=float(np.deg2rad(yaw[0])))
         return v
 
     def predict_frame(self, feats, frame=None) -> np.ndarray:

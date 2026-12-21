@@ -10,3 +10,4 @@ mlflow.db
 mlruns/
 docs/
 models/l2cs/
+models/student/

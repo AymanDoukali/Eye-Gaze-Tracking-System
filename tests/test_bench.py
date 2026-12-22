@@ -7,6 +7,7 @@ from gazetrack.bench import (
     Tuned,
     Weighted,
     adopt,
+    concat_datasets,
     evaluate,
     group_weights,
     joint,
@@ -42,6 +43,21 @@ def test_groups_are_held_out_whole_and_kind_scheme_reports_each_protocol():
     r = leave_one_kind_out(lambda g, t: ridge(1.0), ds, ["signal"], 0)
     assert set(r.kind_frames.index) == {"fixation", "head", "head_pointing", "free_gaze", "pursuit"}
     assert (r.kind_of == pd.Series(ds.kind).groupby(ds.group).first().loc[r.group.index]).all()
+
+
+def test_extra_session_only_feeds_training_and_none_changes_nothing():
+    ds, mk = _dataset(), lambda g, t: ridge(1.0)
+    other = _dataset(seed=1)
+    for scheme in (repeated_group_cv, leave_one_kind_out):
+        base = scheme(mk, ds, ["signal"], 0)
+        assert scheme(mk, ds, ["signal"], 0, extra=None).group.equals(base.group)
+        r = scheme(mk, ds, ["signal"], 0, extra=other)
+        assert set(r.group.index) == set(base.group.index)  # the extra groups are never scored
+    # a poisoned extra session (wrong labels) must hurt: proves its rows really reach the training side
+    bad = _dataset(seed=2); bad.y[:, 0] = 1000 - bad.y[:, 0]
+    assert repeated_group_cv(mk, ds, ["signal"], 0, extra=bad).essai > repeated_group_cv(mk, ds, ["signal"], 0).essai + 10
+    both = concat_datasets([ds, other])
+    assert len(both.t) == 2 * len(ds.t) and len(set(both.group)) == 40 and len(set(both.t)) == len(both.t)
 
 
 def test_tuned_takes_the_simplest_configuration_within_one_standard_error():

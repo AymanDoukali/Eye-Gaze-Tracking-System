@@ -173,20 +173,46 @@ def joint(estimator):
     return estimator
 
 
-def _fit_predict(make, ds: Dataset, X, tr, te, axis):
+def _fit_predict(make, ds: Dataset, X, tr, te, axis, ex=None):
+    """`ex` = (X, y px, group, t) of rows added to the training side only (other sessions); never tested."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model = make(ds.group[tr], ds.t[tr])
+        Xtr, ytr, gtr, ttr = X[tr], ds.y[tr], ds.group[tr], ds.t[tr]
+        if ex is not None:
+            Xtr, ytr, gtr, ttr = np.vstack([Xtr, ex[0]]), np.vstack([ytr, ex[1]]), np.r_[gtr, ex[2]], np.r_[ttr, ex[3]]
+        model = make(gtr, ttr)
         both = getattr(model, "joint", False)
-        Y = ds.y / ds.screen
-        pred = model.fit(X[tr], Y[tr] if both else Y[tr, axis]).predict(X[te])
+        Y = ytr / ds.screen
+        pred = model.fit(Xtr, Y if both else Y[:, axis]).predict(X[te])
         return (pred[:, axis] if both else pred) * ds.screen[axis]
 
 
-def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=range(5), train_mask=None, test_mask=None) -> Result:
+def concat_datasets(parts: list[Dataset]) -> Dataset:
+    """Rows of several sessions (same screen) as one Dataset. Times and group ids are offset per session so that
+    nothing collides (the blocked folds and the inner CV of `Tuned` work on `t` and `group`)."""
+    assert all((p.screen == parts[0].screen).all() for p in parts), "sessions on different screens"
+    names = set.intersection(*(set(p.feat) for p in parts))
+    return Dataset({n: np.concatenate([p.feat[n] for p in parts]) for n in names},
+                   np.vstack([p.y for p in parts]),
+                   np.concatenate([p.t + 1e5 * i for i, p in enumerate(parts)]),
+                   np.concatenate([p.group + 1_000_000 * i for i, p in enumerate(parts)]),
+                   np.concatenate([p.kind for p in parts]), parts[0].screen)
+
+
+def _extra(extra: Dataset | None, names, keep=None):
+    if extra is None:
+        return None
+    m = np.ones(len(extra.t), bool) if keep is None else keep
+    return extra.X(names)[m], extra.y[m], extra.group[m], extra.t[m]
+
+
+def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=range(5), train_mask=None, test_mask=None,
+                      extra: Dataset | None = None) -> Result:
     """Scheme A. Each group is tested once per seed; its errors are averaged over the seeds.
-    `train_mask` / `test_mask` (bool per row): rows never trained on / never scored (recipe experiments)."""
+    `train_mask` / `test_mask` (bool per row): rows never trained on / never scored (recipe experiments).
+    `extra`: rows of other sessions, added to every training side and never tested."""
     X = ds.X(names)
+    ex = _extra(extra, names)
     train_mask = np.ones(len(X), bool) if train_mask is None else train_mask
     test_mask = np.ones(len(X), bool) if test_mask is None else test_mask
     per_seed = []
@@ -196,15 +222,17 @@ def repeated_group_cv(make, ds: Dataset, names, axis: int, k: int = 8, seeds=ran
             tr, te = tr[train_mask[tr]], te[test_mask[te]]
             if not len(te):
                 continue
-            err[te] = abs(_fit_predict(make, ds, X, tr, te, axis) - ds.y[te, axis])
+            err[te] = abs(_fit_predict(make, ds, X, tr, te, axis, ex) - ds.y[te, axis])
         per_seed.append(pd.Series(err).groupby(ds.group).median())
     g = pd.concat(per_seed, axis=1).mean(axis=1).dropna()
     kind_of = pd.Series(ds.kind).groupby(ds.group).first().loc[g.index]
     return Result(g, kind_of, pd.Series(dtype=float))
 
 
-def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS, train_mask=None, test_mask=None) -> Result:
-    """Scheme B. Train on every other protocol, test on the one held out (no purge needed: no shared time)."""
+def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS, train_mask=None, test_mask=None,
+                       extra: Dataset | None = None) -> Result:
+    """Scheme B. Train on every other protocol, test on the one held out (no purge needed: no shared time).
+    `extra` loses its rows of the held-out protocol too: that protocol must stay unseen."""
     X = ds.X(names)
     train_mask = np.ones(len(X), bool) if train_mask is None else train_mask
     test_mask = np.ones(len(X), bool) if test_mask is None else test_mask
@@ -212,7 +240,8 @@ def leave_one_kind_out(make, ds: Dataset, names, axis: int, kinds=KINDS, train_m
     for k in kinds:
         te = np.flatnonzero((ds.kind == k) & test_mask)
         if len(te):
-            err[te] = abs(_fit_predict(make, ds, X, np.flatnonzero((ds.kind != k) & train_mask), te, axis) - ds.y[te, axis])
+            err[te] = abs(_fit_predict(make, ds, X, np.flatnonzero((ds.kind != k) & train_mask), te, axis,
+                                       _extra(extra, names, None if extra is None else extra.kind != k)) - ds.y[te, axis])
     ok = ~np.isnan(err)
     g = pd.Series(err[ok]).groupby(ds.group[ok]).median()
     kind_of = pd.Series(ds.kind[ok]).groupby(ds.group[ok]).first().loc[g.index]
@@ -302,10 +331,10 @@ def read_holdout(label: str, make, train: Dataset, hold: Dataset, names) -> pd.D
 
 
 def evaluate(label: str, make, ds: Dataset, names, axis: int, seeds=range(5), params: dict | None = None, log: bool = True,
-             train_mask=None, test_mask=None):
+             train_mask=None, test_mask=None, extra: Dataset | None = None):
     """Both schemes for one configuration; one MLflow run. Returns (scheme A result, scheme B result)."""
-    a = repeated_group_cv(make, ds, names, axis, seeds=seeds, train_mask=train_mask, test_mask=test_mask)
-    b = leave_one_kind_out(make, ds, names, axis, train_mask=train_mask, test_mask=test_mask)
+    a = repeated_group_cv(make, ds, names, axis, seeds=seeds, train_mask=train_mask, test_mask=test_mask, extra=extra)
+    b = leave_one_kind_out(make, ds, names, axis, train_mask=train_mask, test_mask=test_mask, extra=extra)
     if log:
         log_run(f"{label}/{'xy'[axis]}", {"axis": "xy"[axis], "n_vars": len(names), "vars": ",".join(names), **(params or {})},
                 {**{f"A_{k}": v for k, v in a.summary().items()}, **{f"B_{k}": v for k, v in b.kind_frames.items()},

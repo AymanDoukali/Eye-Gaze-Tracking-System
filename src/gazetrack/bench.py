@@ -288,6 +288,22 @@ def attach_l2cs(ds: Dataset, session_path, pca=None, k: int = 32):
     return pca
 
 
+def attach_eyephoto(ds: Dataset, session_path):
+    """Adds the photometric eye measures (scripts/eye_photo.py) to `ds.feat`, joined on the exact frame time:
+    `phR_<m>` / `phL_<m>` per eye and `ph_<m>` their mean, for m in eyepatch.PHOTO_NAMES."""
+    from gazetrack.eyepatch import PHOTO_NAMES
+
+    session_path = Path(session_path)
+    z = np.load(DATA_DIR / "cache-training" / f"eyephoto-{session_path.stem.removeprefix('calibration-')}.npz")
+    ts = np.load(session_path)["frm_t"][z["rows"]]
+    j = np.searchsorted(ts, ds.t)
+    assert (j < len(ts)).all() and (ts[j] == ds.t).all(), "some rows have no eye photometry (rerun scripts/eye_photo.py)"
+    f = z["feat"][j]
+    for e, side in enumerate("RL"):
+        ds.feat.update({f"ph{side}_{m}": f[:, e * 5 + k] for k, m in enumerate(PHOTO_NAMES)})
+    ds.feat.update({f"ph_{m}": (f[:, k] + f[:, 5 + k]) / 2 for k, m in enumerate(PHOTO_NAMES)})
+
+
 def attach_student(ds: Dataset, session_path):
     """Adds `student_pitch` / `student_yaw` (radians): the fast student network's angles (dl.student_angles), joined on the frame row."""
     from gazetrack.dl import student_angles

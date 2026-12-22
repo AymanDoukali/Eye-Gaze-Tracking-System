@@ -64,3 +64,63 @@ class MLPEnsemble(RegressorMixin, BaseEstimator):
 
     def predict(self, X):
         return np.mean([n.predict(X) for n in self.nets_], axis=0)
+
+
+class InverseCalibration(RegressorMixin, BaseEstimator):
+    """Classical calibration (Brown 1982): fit the DIRECT model variables = g(x, y) + noise, then read a frame back by
+    weighted least squares, (x, y) = argmin (v - g(t))' S^-1 (v - g(t)), t kept on the screen.
+
+    A ridge learns the inverse (target <- variables); when the variables only explain part of y it shrinks every
+    prediction toward the mean, the most at the edges. Here the variables are the noisy side, so the edges are not shrunk.
+    Joint estimator (x and y together, targets in [0, 1]): the lid variables also depend on x, which is well measured.
+    `degree` 1 or 2 in (x, y); `shrink` pulls the residual covariance toward its diagonal; `diag` forces it diagonal.
+    shortcut: Gauss-Newton from the degree-1 solution with no line search, may stop in a local minimum of a degree-2 g."""
+
+    joint = True
+
+    def __init__(self, degree: int = 2, shrink: float = 0.1, diag: bool = False, ridge: float = 1e-3, steps: int = 15):
+        self.degree, self.shrink, self.diag, self.ridge, self.steps = degree, shrink, diag, ridge, steps
+
+    @staticmethod
+    def _basis(T, degree):
+        a, b = T[:, 0] - 0.5, T[:, 1] - 0.5
+        cols = [np.ones_like(a), a, b] + ([a * a, a * b, b * b] if degree == 2 else [])
+        return np.column_stack(cols)
+
+    @staticmethod
+    def _dbasis(T, degree):  # (n, p, 2): derivative of each basis function with respect to (x, y)
+        a, b = T[:, 0] - 0.5, T[:, 1] - 0.5
+        z, o = np.zeros_like(a), np.ones_like(a)
+        rows = [(z, z), (o, z), (z, o)] + ([(2 * a, z), (b, a), (z, 2 * b)] if degree == 2 else [])
+        return np.stack([np.stack(r, axis=1) for r in rows], axis=1)
+
+    def _direct(self, V, T, degree):
+        B = self._basis(T, degree)
+        return np.linalg.solve(B.T @ B + self.ridge * np.eye(B.shape[1]), B.T @ V)
+
+    def fit(self, X, Y):
+        self.scaler_ = StandardScaler().fit(X)
+        V = self.scaler_.transform(X)
+        self.coef_ = self._direct(V, Y, self.degree)
+        self.lin_ = self._direct(V, Y, 1)
+        R = V - self._basis(Y, self.degree) @ self.coef_
+        S = np.cov(R.T)
+        S = np.diag(np.diag(S)) if self.diag else (1 - self.shrink) * S + self.shrink * np.diag(np.diag(S))
+        self.W_ = np.linalg.inv(S + 1e-6 * np.eye(len(S)))
+        return self
+
+    def predict(self, X):
+        V = self.scaler_.transform(X)
+        L = self.lin_  # degree-1 solution in closed form: the starting point, and the answer when degree == 1
+        J = L[1:].T                                              # (m, 2)
+        T = 0.5 + np.linalg.solve(J.T @ self.W_ @ J + 1e-9 * np.eye(2), J.T @ self.W_ @ (V - L[0]).T).T
+        T = np.clip(T, 0.0, 1.0)
+        if self.degree == 1:
+            return T
+        for _ in range(self.steps):
+            G = np.einsum("npk,pm->nmk", self._dbasis(T, 2), self.coef_)  # (n, m, 2) Jacobian of g
+            r = V - self._basis(T, 2) @ self.coef_
+            A = np.einsum("nmk,mj,njl->nkl", G, self.W_, G) + 1e-3 * np.eye(2)
+            b = np.einsum("nmk,mj,nj->nk", G, self.W_, r)
+            T = np.clip(T + np.linalg.solve(A, b[..., None])[..., 0], 0.0, 1.0)
+        return T

@@ -88,3 +88,12 @@ def test_unistudent_answers_in_radians_through_its_buffers_and_round_trips_its_w
     assert set(load_file(str(path))) == set(again.state_dict())
     p, y = dl.unistudent_forward(again, np.zeros((3, 224, 224, 3), np.uint8))
     assert p.shape == y.shape == (3,) and np.allclose(p, dl.unistudent_forward(net, np.zeros((3, 224, 224, 3), np.uint8))[0], atol=1e-5)
+
+
+def test_unistudent_gaze_is_the_normalise_forward_denormalise_chain(monkeypatch):
+    frame, pts, pose = _scene(roll_deg=10, centre=(500.0, 300.0))
+    monkeypatch.setattr(dl, "unistudent_forward", lambda net, crops: (np.array([0.12]), np.array([-0.2])))
+    npitch, nyaw, pitch, yaw = dl.unistudent_gaze(None, frame, pts, pose, F)
+    _, R = dl.normalize_face(frame, pts, pose, F)
+    assert (npitch, nyaw) == pytest.approx((0.12, -0.2))
+    assert (pitch, yaw) == pytest.approx(tuple(dl.denormalize_gaze(0.12, -0.2, R)))

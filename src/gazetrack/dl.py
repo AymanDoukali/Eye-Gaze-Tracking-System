@@ -298,13 +298,29 @@ def unistudent_cache_path(session_path):
     return DATA_DIR / "cache-training" / f"unistudent-{session_path.stem.removeprefix('calibration-')}.npz"
 
 
+def camera_f_px() -> float:
+    """Focal length in pixels from the configured horizontal field of view (the one the training rows were normalised with)."""
+    from gazetrack.config import CAMERA_HFOV_DEG, CAMERA_SIZE
+
+    return CAMERA_SIZE[0] / 2 / np.tan(np.radians(CAMERA_HFOV_DEG) / 2)
+
+
+def unistudent_gaze(net, frame_bgr: np.ndarray, points: np.ndarray, pose: np.ndarray, f_px: float | None = None):
+    """One frame -> (norm_pitch, norm_yaw, pitch, yaw) in radians: the student's angles of the normalised camera and the same
+    gaze turned back to the real camera. The only path from a frame to the variables `su_*`: training rows and live frames share it."""
+    crop, R = normalize_face(frame_bgr, points, pose, f_px or camera_f_px())
+    npitch, nyaw = unistudent_forward(net, crop[None])
+    pitch, yaw = denormalize_gaze(npitch[0], nyaw[0], R)
+    return float(npitch[0]), float(nyaw[0]), float(pitch), float(yaw)
+
+
 def unistudent_angles(session_path, progress=None, tag: str = ""):
-    """The UniGaze student's angles on the rows scripts/unigaze_features.py cached for a session (train, val, val_free, drift):
-    (rows, norm_pitch, norm_yaw, pitch, yaw) in radians, normalised camera and real camera, cached in
-    data/cache-training/unistudent<tag>-<stamp>.npz."""
+    """The UniGaze student's angles on the frames of a session: (rows, norm_pitch, norm_yaw, pitch, yaw) in radians, normalised
+    camera and real camera, cached in data/cache-training/unistudent<tag>-<stamp>.npz. Rows: those scripts/unigaze_features.py cached
+    for the session (train, val, val_free, drift) if it ran, else every usable frame (a superset: the bench joins on the frame time)."""
     from pathlib import Path
 
-    from gazetrack.config import CAMERA_HFOV_DEG, CAMERA_SIZE, DATA_DIR
+    from gazetrack.config import DATA_DIR
     from gazetrack.session import labelled_frames, load_session3
 
     session_path = Path(session_path)
@@ -313,15 +329,13 @@ def unistudent_angles(session_path, progress=None, tag: str = ""):
         z = np.load(out)
         return z["rows"], z["norm_pitch"], z["norm_yaw"], z["pitch"], z["yaw"]
     s = load_session3(session_path)
-    rows = np.load(DATA_DIR / "cache-training" / f"unigaze-{s['name']}.npz")["rows"]  # the same rows as the teacher's cache
-    f_px = CAMERA_SIZE[0] / 2 / np.tan(np.radians(CAMERA_HFOV_DEG) / 2)
+    teacher = DATA_DIR / "cache-training" / f"unigaze-{s['name']}.npz"
+    rows = np.load(teacher)["rows"] if teacher.exists() else np.flatnonzero(labelled_frames(s)["usable"])
     net = load_unistudent(UNISTUDENT_PATH.with_name(f"unistudent{tag}_resnet18.safetensors") if tag else UNISTUDENT_PATH)
     n = len(rows)
     npitch, nyaw, pitch, yaw = (np.zeros(n, np.float32) for _ in range(4))
     for k, (i, frame) in enumerate(session_frames(s, session_path, rows)):
-        crop, R = normalize_face(frame, s["frm_points"][rows[i]], s["frm_pose"][rows[i]], f_px)
-        npitch[i:i + 1], nyaw[i:i + 1] = unistudent_forward(net, crop[None])
-        pitch[i], yaw[i] = denormalize_gaze(npitch[i], nyaw[i], R)
+        npitch[i], nyaw[i], pitch[i], yaw[i] = unistudent_gaze(net, frame, s["frm_points"][rows[i]], s["frm_pose"][rows[i]])
         if progress and k % 200 == 0:
             progress(k, n)
     out.parent.mkdir(exist_ok=True)

@@ -21,7 +21,7 @@ import numpy as np
 from screeninfo import get_monitors
 
 from gazetrack import GazeModel, GazeTracker
-from gazetrack.axis_model import CONFIGS, DEFAULT, PerAxisModel, l2cs_missing, student_missing
+from gazetrack.axis_model import CONFIGS, DEFAULT, PerAxisModel, l2cs_missing, student_missing, unistudent_missing
 from gazetrack.camera import Webcam
 from gazetrack.camera_tune import tune
 from gazetrack.config import (
@@ -393,10 +393,10 @@ def main():
                 elif mode == "demo":
                     path = (last_session(folder, screen, "complete") or last_session(folder, screen))[0]
                     keys = [k for k, c in CONFIGS.items() if not c.network]
-                    gaps = {"student": student_missing(), "l2cs": l2cs_missing(path)}
+                    gaps = {"unistudent": unistudent_missing(), "student": student_missing(), "l2cs": l2cs_missing(path)}
                     keys += [k for k, why in gaps.items() if why is None]
                     chosen = choose_configs(screen, keys, notes=[f"Entrainement sur {path.name}", *[f"{k} : {why}" for k, why in gaps.items() if why]],
-                                           defaults=(DEFAULT, "student"))  # the student helps y (ho17 118 vs 129 px), not x
+                                           defaults=(DEFAULT, "unistudent" if gaps["unistudent"] is None else "student"))  # UniGaze student: y 67.5 -> 45.9 px at the bench (8.5); x stays on the plain ridge
                     if chosen is None:
                         mode = "menu"
                         continue

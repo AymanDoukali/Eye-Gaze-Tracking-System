@@ -41,3 +41,19 @@ def test_each_axis_uses_its_own_variables():
     model = PerAxisModel(SCREEN, "ridge", "ridge6").fit_dataset(ds)
     assert model.models[0].named_steps["ridge"].coef_.size == len(CONFIGS["ridge"].names(0))
     assert model.models[1].named_steps["ridge"].coef_.size == len(FEATURE_NAMES)
+
+
+def test_unistudent_config_takes_its_two_variables_from_the_live_frame(monkeypatch):
+    from gazetrack import dl
+
+    ds, pts, pose, y = _session()
+    ds.feat.update(su_pitch=(y[:, 1] - 300) / 1000, su_yaw=np.zeros(len(y)))  # a student that "knows" y
+    model = PerAxisModel(SCREEN, "ridge", "unistudent").fit_dataset(ds)
+    assert model.models[1].named_steps["ridge"].coef_.size == len(CONFIGS["unistudent"].names(1))
+    seen = []
+    monkeypatch.setattr(dl, "load_unistudent", lambda: "net")
+    monkeypatch.setattr(dl, "unistudent_gaze", lambda net, frame, points, pose_, f_px=None: (seen.append((net, frame)), 0.0, 0.0, (y[7, 1] - 300) / 1000, 0.0)[1:])
+    feats = extract_features(pts[7], pose[7])
+    feats.raw = Face(pts[7], pose[7])
+    pred = model.predict_frame(feats, "FRAME")[0]
+    assert seen == [("net", "FRAME")] and abs(pred[1] - y[7, 1]) < 5

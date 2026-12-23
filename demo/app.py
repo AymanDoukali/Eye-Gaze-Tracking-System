@@ -267,9 +267,9 @@ def posture_panel(canvas, frame, guide, live_outline, t, width=420):
 
 
 def live(cam, tracker, screen, label="", guide=None):
-    last_t, fps, show = time.monotonic(), 0.0, guide is not None
+    last_t, fps, show, idx = time.monotonic(), 0.0, guide is not None, -1
     while True:
-        frame = cam.read()
+        frame, _, idx, _ = cam.read_timed(idx)  # the newest frame, at once if one arrived while we computed (read() always waited for the next)
         est = tracker.estimate(frame)
         now = time.monotonic()
         fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
@@ -427,7 +427,7 @@ def main():
                     gaps = {"unistudent": unistudent_missing(), "student": student_missing(), "l2cs": l2cs_missing(path)}
                     keys += [k for k, why in gaps.items() if why is None]
                     chosen = choose_configs(screen, keys, notes=[f"Entrainement sur {path.name}", *[f"{k} : {why}" for k, why in gaps.items() if why]],
-                                           defaults=(DEFAULT, "unistudent" if gaps["unistudent"] is None else "student"))  # UniGaze student: y 67.5 -> 45.9 px at the bench (8.5); x stays on the plain ridge
+                                           defaults=("unistudent",) * 2 if gaps["unistudent"] is None else (DEFAULT, "student"))  # UniGaze student on both axes (8.5; x: 72 -> 57 px on the 2026-12-23 session, 47 vs 48 on the other)
                     if chosen is None:
                         mode = "menu"
                         continue

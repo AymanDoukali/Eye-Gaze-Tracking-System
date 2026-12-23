@@ -68,3 +68,23 @@ def test_unigaze_loads_strictly_and_answers_per_frame():
     x = np.random.default_rng(0).integers(0, 255, (2, 224, 224, 3), dtype=np.uint8)
     p, y, f = dl.unigaze_forward(net, x)
     assert p.shape == y.shape == (2,) and f.shape == (2, 768) and np.isfinite(f).all() and np.abs([p, y]).max() < 3
+
+
+@pytest.mark.skipif(not dl.STUDENT_IMAGENET_PATH.exists(), reason="ImageNet ResNet18 weights not present")
+def test_unistudent_answers_in_radians_through_its_buffers_and_round_trips_its_weights(tmp_path):
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    net = dl.load_unistudent(imagenet=True)
+    net.mu.copy_(torch.tensor([0.1, -0.2])), net.sd.copy_(torch.tensor([0.05, 0.3]))
+    x = torch.zeros(2, 3, 224, 224)
+    with torch.no_grad():
+        std_out, feat = net.forward_train(x)
+        assert std_out.shape == (2, 2) and feat.shape == (2, 768)
+        assert torch.allclose(net.radians(x), net(x) * net.sd + net.mu)
+    path = tmp_path / "s.safetensors"
+    save_file({k: v.contiguous() for k, v in net.state_dict().items()}, str(path))
+    again = dl.load_unistudent(path)
+    assert set(load_file(str(path))) == set(again.state_dict())
+    p, y = dl.unistudent_forward(again, np.zeros((3, 224, 224, 3), np.uint8))
+    assert p.shape == y.shape == (3,) and np.allclose(p, dl.unistudent_forward(net, np.zeros((3, 224, 224, 3), np.uint8))[0], atol=1e-5)

@@ -235,6 +235,100 @@ def unigaze_forward(net, crops_rgb: np.ndarray, batch: int = 16):
     return tuple(np.concatenate(o) for o in out)
 
 
+# ---- fast student of UniGaze: ResNet18 on the very same normalised 224 px face (scripts/train_unistudent.py) --------------------
+# Imitates the teacher's angles of the NORMALISED camera and, as an auxiliary target during training, its 768-d embedding.
+# Derived from the UniGaze weights (non-commercial licence): git-ignored.
+UNISTUDENT_PATH = ROOT / "models" / "student" / "unistudent_resnet18.safetensors"
+
+
+def load_unistudent(path=UNISTUDENT_PATH, imagenet=False, feat_dim: int = 768):
+    """ResNet18 -> (pitch, yaw) in radians of the normalised camera. Buffers `mu`, `sd` (the targets' mean / std) live in the weights.
+    `proj` (512 -> feat_dim) is only used to match the teacher's embedding during training. `imagenet=True`: untrained, backbone from ImageNet."""
+    import torch
+    import torchvision
+    from safetensors.torch import load_file
+
+    class UniStudent(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.backbone = torchvision.models.resnet18()
+            self.backbone.fc = torch.nn.Identity()
+            self.head, self.proj = torch.nn.Linear(512, 2), torch.nn.Linear(512, feat_dim)
+            self.register_buffer("mu", torch.zeros(2))
+            self.register_buffer("sd", torch.ones(2))
+
+        def forward(self, x):  # x (n, 3, 224, 224) ImageNet-normalised -> (n, 2) standardised angles
+            return self.head(self.backbone(x))
+
+        def forward_train(self, x):
+            f = self.backbone(x)
+            return self.head(f), self.proj(f)
+
+        def radians(self, x):
+            return self(x) * self.sd + self.mu
+
+    net = UniStudent()
+    if imagenet:
+        state = {k: v for k, v in load_file(str(STUDENT_IMAGENET_PATH)).items() if not k.startswith("fc.")}
+        missing = net.backbone.load_state_dict(state, strict=False)
+        assert not missing.unexpected_keys and not missing.missing_keys, missing
+    else:
+        net.load_state_dict(load_file(str(path)))
+    return net.eval()
+
+
+def unistudent_forward(net, crops_rgb: np.ndarray, batch: int = 32):
+    """crops_rgb (n, 224, 224, 3) uint8 -> pitch (n,), yaw (n,) in radians of the normalised camera."""
+    import torch
+
+    mean = torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(crops_rgb), batch):
+            x = torch.from_numpy(crops_rgb[i:i + batch]).permute(0, 3, 1, 2).float() / 255
+            out.append(net.radians((x - mean) / std).numpy())
+    out = np.concatenate(out)
+    return out[:, 0], out[:, 1]
+
+
+def unistudent_cache_path(session_path):
+    from gazetrack.config import DATA_DIR
+
+    return DATA_DIR / "cache-training" / f"unistudent-{session_path.stem.removeprefix('calibration-')}.npz"
+
+
+def unistudent_angles(session_path, progress=None, tag: str = ""):
+    """The UniGaze student's angles on the rows scripts/unigaze_features.py cached for a session (train, val, val_free, drift):
+    (rows, norm_pitch, norm_yaw, pitch, yaw) in radians, normalised camera and real camera, cached in
+    data/cache-training/unistudent<tag>-<stamp>.npz."""
+    from pathlib import Path
+
+    from gazetrack.config import CAMERA_HFOV_DEG, CAMERA_SIZE, DATA_DIR
+    from gazetrack.session import labelled_frames, load_session3
+
+    session_path = Path(session_path)
+    out = unistudent_cache_path(session_path).with_name(f"unistudent{tag}-{session_path.stem.removeprefix('calibration-')}.npz")
+    if out.exists():
+        z = np.load(out)
+        return z["rows"], z["norm_pitch"], z["norm_yaw"], z["pitch"], z["yaw"]
+    s = load_session3(session_path)
+    rows = np.load(DATA_DIR / "cache-training" / f"unigaze-{s['name']}.npz")["rows"]  # the same rows as the teacher's cache
+    f_px = CAMERA_SIZE[0] / 2 / np.tan(np.radians(CAMERA_HFOV_DEG) / 2)
+    net = load_unistudent(UNISTUDENT_PATH.with_name(f"unistudent{tag}_resnet18.safetensors") if tag else UNISTUDENT_PATH)
+    n = len(rows)
+    npitch, nyaw, pitch, yaw = (np.zeros(n, np.float32) for _ in range(4))
+    for k, (i, frame) in enumerate(session_frames(s, session_path, rows)):
+        crop, R = normalize_face(frame, s["frm_points"][rows[i]], s["frm_pose"][rows[i]], f_px)
+        npitch[i:i + 1], nyaw[i:i + 1] = unistudent_forward(net, crop[None])
+        pitch[i], yaw[i] = denormalize_gaze(npitch[i], nyaw[i], R)
+        if progress and k % 200 == 0:
+            progress(k, n)
+    out.parent.mkdir(exist_ok=True)
+    np.savez(out, rows=rows, norm_pitch=npitch, norm_yaw=nyaw, pitch=pitch, yaw=yaw)
+    return rows, npitch, nyaw, pitch, yaw
+
+
 def session_frames(s: dict, path, rows):
     """Yields (position in `rows`, BGR video frame) for the frame rows `rows` of a schema-3 session, in video order.
     The k-th written capture row is the k-th frame of the .avi (alignment checked in scripts/dl_features.py)."""

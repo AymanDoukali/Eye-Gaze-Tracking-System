@@ -236,3 +236,15 @@ def test_attach_unigaze_pcs_joins_on_frame_time_and_the_pca_is_reusable(tmp_path
     hold = Dataset({}, np.zeros((1, 2)), frm_t[[1]], np.zeros(1, int), np.array(["val"]), np.array([1.0, 1.0]))
     bench.attach_unigaze_pcs(hold, tmp_path / "calibration-s1.npz", pca=pca)  # the training PCA, not refitted
     assert np.isfinite(hold.feat["unif_pc00"]).all()
+
+
+def test_attach_unistudent_joins_on_frame_time(tmp_path, monkeypatch):
+    from gazetrack import bench, dl
+
+    frm_t = np.arange(10.0) / 30
+    np.savez(tmp_path / "calibration-s1.npz", frm_t=frm_t)
+    a = lambda *v: np.array(v, np.float32)
+    monkeypatch.setattr(dl, "unistudent_angles", lambda path, tag="": (np.array([1, 3, 4, 8]), a(5, 6, 7, 8), a(0, 0, 0, 0), a(0, .1, .2, .3), a(1, 1, 1, 1)))
+    ds = Dataset({}, np.zeros((3, 2)), frm_t[[3, 4, 8]], np.zeros(3, int), np.array(["fixation"] * 3), np.array([1.0, 1.0]))
+    bench.attach_unistudent(ds, tmp_path / "calibration-s1.npz")
+    assert np.allclose(ds.feat["su_pitch"], [.1, .2, .3]) and np.allclose(ds.feat["su_norm_pitch"], [6, 7, 8]) and np.allclose(ds.feat["su_yaw"], 1)

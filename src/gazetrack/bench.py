@@ -347,6 +347,21 @@ def attach_student(ds: Dataset, session_path):
     ds.feat.update(student_pitch=np.deg2rad(pitch[j]), student_yaw=np.deg2rad(yaw[j]))
 
 
+def attach_unistudent(ds: Dataset, session_path, tag: str = "", prefix: str = "su"):
+    """Adds the UniGaze student's angles (dl.unistudent_angles), joined on the frame time, in radians: `<prefix>_pitch` / `<prefix>_yaw`
+    (gaze turned back to the real camera: the variables comparable to `uni_*`) and `<prefix>_norm_pitch` / `<prefix>_norm_yaw`
+    (normalised camera). `tag` picks a student variant (models/student/unistudent<tag>_resnet18.safetensors)."""
+    from gazetrack.dl import unistudent_angles
+
+    session_path = Path(session_path)
+    rows, npitch, nyaw, pitch, yaw = unistudent_angles(session_path, tag=tag)
+    ts = np.load(session_path)["frm_t"][rows]
+    j = np.searchsorted(ts, ds.t)
+    assert (j < len(ts)).all() and (ts[j] == ds.t).all(), "some rows have no UniGaze-student angles"
+    ds.feat.update({f"{prefix}_pitch": pitch[j].astype(float), f"{prefix}_yaw": yaw[j].astype(float),
+                    f"{prefix}_norm_pitch": npitch[j].astype(float), f"{prefix}_norm_yaw": nyaw[j].astype(float)})
+
+
 def holdout_predictions(make, train: Dataset, hold: Dataset, names) -> pd.DataFrame:
     """Fit both axes on `train` (the whole training split), predict the median of each hold-out trial.
     Columns: split, tx, ty, px, py. One row per trial. Read each configuration ONCE (see `read_holdout`)."""

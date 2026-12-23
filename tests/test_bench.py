@@ -203,3 +203,19 @@ def test_attach_student_joins_on_frame_time(tmp_path, monkeypatch):
     ds = Dataset({}, np.zeros((3, 2)), frm_t[[3, 4, 8]], np.zeros(3, int), np.array(["fixation"] * 3), np.array([1.0, 1.0]))
     bench.attach_student(ds, tmp_path / "calibration-s1.npz")
     assert np.allclose(np.rad2deg(ds.feat["student_pitch"]), [10, 20, 30]) and np.allclose(np.rad2deg(ds.feat["student_yaw"]), [6, 7, 8])
+
+
+def test_attach_unigaze_joins_on_frame_time_and_keeps_the_three_angle_sets_apart(tmp_path, monkeypatch):
+    from gazetrack import bench
+
+    monkeypatch.setattr(bench, "DATA_DIR", tmp_path)
+    (tmp_path / "cache-training").mkdir()
+    frm_t = np.arange(10.0) / 30
+    np.savez(tmp_path / "calibration-s1.npz", frm_t=frm_t)
+    a = lambda *v: np.array(v, np.float32)
+    np.savez(tmp_path / "cache-training" / "unigaze-s1.npz", rows=np.array([1, 3, 4, 8]), pitch=a(0, .1, .2, .3), yaw=a(1, 1, 1, 1),
+             norm_pitch=a(5, 6, 7, 8), norm_yaw=a(0, 0, 0, 0), raw_pitch=a(-1, -2, -3, -4), raw_yaw=a(9, 9, 9, 9))
+    ds = Dataset({}, np.zeros((3, 2)), frm_t[[3, 4, 8]], np.zeros(3, int), np.array(["fixation"] * 3), np.array([1.0, 1.0]))
+    bench.attach_unigaze(ds, tmp_path / "calibration-s1.npz")
+    assert np.allclose(ds.feat["uni_pitch"], [.1, .2, .3]) and np.allclose(ds.feat["uni_norm_pitch"], [6, 7, 8])
+    assert np.allclose(ds.feat["uniraw_pitch"], [-2, -3, -4]) and np.allclose(ds.feat["uniraw_yaw"], 9)

@@ -288,6 +288,20 @@ def attach_l2cs(ds: Dataset, session_path, pca=None, k: int = 32):
     return pca
 
 
+def attach_unigaze(ds: Dataset, session_path):
+    """Adds the frozen UniGaze-B angles (scripts/unigaze_features.py) to `ds.feat`, joined on the exact frame time, in radians:
+    `uni_pitch` / `uni_yaw` (normalised face, gaze turned back to the real camera: the variables compared to L2CS),
+    `uni_norm_pitch` / `uni_norm_yaw` (same network, angles of the normalised camera: diagnostic) and
+    `uniraw_pitch` / `uniraw_yaw` (plain face crop without normalisation: the control)."""
+    session_path = Path(session_path)
+    z = np.load(DATA_DIR / "cache-training" / f"unigaze-{session_path.stem.removeprefix('calibration-')}.npz")
+    ts = np.load(session_path)["frm_t"][z["rows"]]
+    j = np.searchsorted(ts, ds.t)
+    assert (j < len(ts)).all() and (ts[j] == ds.t).all(), "some rows have no UniGaze angles (rerun scripts/unigaze_features.py)"
+    for name, key in (("uni", ""), ("uni_norm", "norm_"), ("uniraw", "raw_")):
+        ds.feat.update({f"{name}_pitch": z[key + "pitch"][j].astype(float), f"{name}_yaw": z[key + "yaw"][j].astype(float)})
+
+
 def attach_eyephoto(ds: Dataset, session_path):
     """Adds the photometric eye measures (scripts/eye_photo.py) to `ds.feat`, joined on the exact frame time:
     `phR_<m>` / `phL_<m>` per eye and `ph_<m>` their mean, for m in eyepatch.PHOTO_NAMES."""

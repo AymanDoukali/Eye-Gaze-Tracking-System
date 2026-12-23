@@ -31,3 +31,18 @@ def test_degree_one_is_the_closed_form_and_stays_on_the_screen():
     V, T = _data()
     p = InverseCalibration(degree=1).fit(V, T).predict(V * 50)  # absurd inputs: clipped to [0, 1]
     assert p.min() >= 0 and p.max() <= 1
+
+
+def test_session_ridge_pools_the_slopes_and_keeps_one_intercept_per_session():
+    from gazetrack.regressors import SessionRidge
+
+    rng = np.random.default_rng(0)
+    shifts = {0: 0.0, 1: 0.30, 2: -0.25}                       # each session sits at its own vertical offset
+    X = np.vstack([np.c_[rng.normal(size=(400, 2)), np.full(400, s)] for s in shifts])
+    y = np.concatenate([0.5 + 0.2 * X[i * 400:(i + 1) * 400, 0] - 0.1 * X[i * 400:(i + 1) * 400, 1] + o for i, o in enumerate(shifts.values())])
+    pooled = make_pipeline(StandardScaler(), Ridge(1.0)).fit(X[:, :2], y)
+    m = SessionRidge(1.0).fit(X, y)
+    assert np.abs(m.predict(X) - y).max() < 1e-2                # exact up to ridge shrinkage
+    assert np.abs(pooled.predict(X[:, :2]) - y).max() > 0.2     # the pooled ridge cannot
+    Xn = np.c_[rng.normal(size=(5, 2)), np.full(5, 9.0)]        # unseen session: mean intercept, no crash
+    assert np.isfinite(m.predict(Xn)).all()

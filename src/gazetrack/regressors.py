@@ -124,3 +124,34 @@ class InverseCalibration(RegressorMixin, BaseEstimator):
             b = np.einsum("nmk,mj,nj->nk", G, self.W_, r)
             T = np.clip(T + np.linalg.solve(A, b[..., None])[..., 0], 0.0, 1.0)
         return T
+
+
+class SessionRidge(RegressorMixin, BaseEstimator):
+    """Ridge whose slopes are shared by every session and whose intercept is free per session.
+
+    The LAST column of X is the session id (not a feature). 5.6 showed that sessions differ by a vertical shift of 55 to
+    332 px with a constant sign: a pooled ridge averages those shifts and is wrong everywhere, here each session
+    carries its own shift and only the relation between the variables and the screen is pooled. A session never seen
+    in training gets the mean intercept. The intercepts are not penalised (1e-6)."""
+
+    def __init__(self, alpha: float = 1.0):
+        self.alpha = alpha
+
+    def _onehot(self, s):
+        return (np.asarray(s)[:, None] == self.ids_[None]).astype(float)
+
+    def fit(self, X, y):
+        F, s = X[:, :-1], X[:, -1]
+        self.scaler_, self.ids_ = StandardScaler().fit(F), np.unique(s)
+        A = np.c_[self.scaler_.transform(F), self._onehot(s)]
+        P = np.diag([self.alpha] * F.shape[1] + [1e-6] * len(self.ids_))
+        self.coef_ = np.linalg.solve(A.T @ A + P, A.T @ y)
+        return self
+
+    def predict(self, X):
+        F, s = X[:, :-1], X[:, -1]
+        k = F.shape[1]
+        O = self._onehot(s)
+        known = O.sum(1) > 0
+        icpt = np.where(known[:, None] if self.coef_.ndim > 1 else known, O @ self.coef_[k:], np.mean(self.coef_[k:], axis=0))
+        return self.scaler_.transform(F) @ self.coef_[:k] + icpt

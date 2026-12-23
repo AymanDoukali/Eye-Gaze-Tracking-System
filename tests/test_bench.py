@@ -219,3 +219,20 @@ def test_attach_unigaze_joins_on_frame_time_and_keeps_the_three_angle_sets_apart
     bench.attach_unigaze(ds, tmp_path / "calibration-s1.npz")
     assert np.allclose(ds.feat["uni_pitch"], [.1, .2, .3]) and np.allclose(ds.feat["uni_norm_pitch"], [6, 7, 8])
     assert np.allclose(ds.feat["uniraw_pitch"], [-2, -3, -4]) and np.allclose(ds.feat["uniraw_yaw"], 9)
+
+
+def test_attach_unigaze_pcs_joins_on_frame_time_and_the_pca_is_reusable(tmp_path, monkeypatch):
+    from gazetrack import bench
+
+    monkeypatch.setattr(bench, "DATA_DIR", tmp_path)
+    (tmp_path / "cache-training").mkdir()
+    frm_t = np.arange(10.0) / 30
+    np.savez(tmp_path / "calibration-s1.npz", frm_t=frm_t)
+    feat = np.random.default_rng(0).standard_normal((4, 12)).astype(np.float16)
+    np.savez(tmp_path / "cache-training" / "unigaze-s1.npz", rows=np.array([1, 3, 4, 8]), feat=feat)
+    ds = Dataset({}, np.zeros((3, 2)), frm_t[[3, 4, 8]], np.zeros(3, int), np.array(["fixation"] * 3), np.array([1.0, 1.0]))
+    pca = bench.attach_unigaze_pcs(ds, tmp_path / "calibration-s1.npz", k=2)
+    assert set(ds.feat) == {"unif_pc00", "unif_pc01"}
+    hold = Dataset({}, np.zeros((1, 2)), frm_t[[1]], np.zeros(1, int), np.array(["val"]), np.array([1.0, 1.0]))
+    bench.attach_unigaze_pcs(hold, tmp_path / "calibration-s1.npz", pca=pca)  # the training PCA, not refitted
+    assert np.isfinite(hold.feat["unif_pc00"]).all()

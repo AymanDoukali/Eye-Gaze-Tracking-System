@@ -302,6 +302,23 @@ def attach_unigaze(ds: Dataset, session_path):
         ds.feat.update({f"{name}_pitch": z[key + "pitch"][j].astype(float), f"{name}_yaw": z[key + "yaw"][j].astype(float)})
 
 
+def attach_unigaze_pcs(ds: Dataset, session_path, pca=None, k: int = 32):
+    """Adds `unif_pc00..` to `ds.feat`: the first k principal components of UniGaze's 768-d embedding of the normalised face
+    (scripts/unigaze_features.py), joined on the exact frame time. Same contract as `attach_l2cs`: the PCA uses no labels; fit it
+    on the training rows once and pass it back in for other rows."""
+    from sklearn.decomposition import PCA
+
+    session_path = Path(session_path)
+    z = np.load(DATA_DIR / "cache-training" / f"unigaze-{session_path.stem.removeprefix('calibration-')}.npz")
+    ts = np.load(session_path)["frm_t"][z["rows"]]
+    j = np.searchsorted(ts, ds.t)
+    assert (j < len(ts)).all() and (ts[j] == ds.t).all(), "some rows have no UniGaze features (rerun scripts/unigaze_features.py)"
+    feat = z["feat"][j].astype(np.float32)
+    pca = pca or make_pipeline(StandardScaler(), PCA(k, random_state=0)).fit(feat)
+    ds.feat.update({f"unif_pc{i:02d}": c for i, c in enumerate(pca.transform(feat).T)})
+    return pca
+
+
 def attach_eyephoto(ds: Dataset, session_path):
     """Adds the photometric eye measures (scripts/eye_photo.py) to `ds.feat`, joined on the exact frame time:
     `phR_<m>` / `phL_<m>` per eye and `ph_<m>` their mean, for m in eyepatch.PHOTO_NAMES."""

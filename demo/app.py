@@ -32,10 +32,12 @@ from gazetrack.config import (
     MLFLOW_EXPERIMENT,
     MLFLOW_URI,
     MODEL_TASK_PATH,
+    PROTO,
     USE_HISTORY,
     WINDOW_NAME,
 )
 from gazetrack.history import load_history
+from gazetrack.protocol import HeadGuide
 from gazetrack.recording import VideoRecorder, check_disk
 from gazetrack.runner import Frame, Runner
 from gazetrack.session import SessionRecorder, is_schema3, load_session3
@@ -240,14 +242,41 @@ def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm, tuning=None)
     return model, res["action"]
 
 
-def live(cam, tracker, screen, label=""):
-    last_t, fps = time.monotonic(), 0.0
+def posture_guide(folder, screen):
+    """HeadGuide on the face outline of the user's last complete calibration (where the head was while the points were taken), or None."""
+    found = last_session(folder, screen, "complete") or last_session(folder, screen)
+    ref = found[1].get("posture_outline") if found else None
+    return None if ref is None else HeadGuide(ref, 0.0, 0.0, PROTO["posture_tol_pos"], PROTO["posture_tol_scale"])
+
+
+def posture_panel(canvas, frame, guide, live_outline, t, width=420):
+    """Bottom-right corner: the camera image with the calibration outline (thick, green once the live one matches) and the live outline
+    (thin), plus what to do to match. shortcut: outline in the camera px of the calibration, valid while the camera size is unchanged."""
+    h, w = canvas.shape[:2]
+    fh, fw = frame.shape[:2]
+    th = int(width * fh / fw)
+    x0, y0 = w - width - 20, h - th - 70
+    canvas[y0:y0 + th, x0:x0 + width] = cv2.resize(frame, (width, th))
+    guide.update(t, live_outline)
+    k = width / fw
+    for pts, col, thick in ((guide.ghost, (0, 200, 0) if guide.matched else (255, 255, 255), 3), (live_outline, (255, 130, 0), 2)):
+        if pts is not None:
+            cv2.polylines(canvas, [(np.asarray(pts) * k + [x0, y0]).astype(np.int32)], True, col, thick)
+    hint = "Posture : OK" if guide.matched else guide.hint(live_outline)
+    cv2.putText(canvas, hint, (x0, y0 + th + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 220, 0) if guide.matched else (0, 120, 255), 2)
+
+
+def live(cam, tracker, screen, label="", guide=None):
+    last_t, fps, show = time.monotonic(), 0.0, guide is not None
     while True:
-        est = tracker.estimate(cam.read())
+        frame = cam.read()
+        est = tracker.estimate(frame)
         now = time.monotonic()
         fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
         last_t = now
         canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
+        if show:
+            posture_panel(canvas, frame, guide, tracker.outline, now)
         if est:
             color = (0, 0, 255) if est.blinking else (0, 255, 0)
             if est.ellipse and not est.blinking:  # zone that holds 90 % of the errors, faint
@@ -257,11 +286,13 @@ def live(cam, tracker, screen, label=""):
                 cv2.addWeighted(zone, 0.5, canvas, 0.5, 0, canvas)
                 cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
             cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
-        text(canvas, [f"FPS {fps:.0f}   m: menu   Echap: quitter", label], y0=40, scale=0.7, step=32)
+        text(canvas, [f"FPS {fps:.0f}   m: menu   Echap: quitter" + ("   p: silhouette" if guide is not None else ""), label], y0=40, scale=0.7, step=32)
         cv2.imshow(WIN, canvas)
         k = cv2.waitKey(1) & 0xFF
         if k == 27:
             return False
+        if k == ord("p") and guide is not None:
+            show = not show
         if k in (ord("m"), ord("r")):
             return True
 
@@ -402,7 +433,7 @@ def main():
                         continue
                     tracker.model = train_demo_model(screen, path, *chosen)
                     label = f"x : {CONFIGS[chosen[0]].label}   |   y : {CONFIGS[chosen[1]].label}"
-                if not live(cam, tracker, screen, label):
+                if not live(cam, tracker, screen, label, posture_guide(folder, screen)):
                     break
                 mode = "menu"
     finally:

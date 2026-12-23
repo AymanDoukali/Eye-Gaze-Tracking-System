@@ -42,6 +42,9 @@ imitates L2CS-Net in 22 ms per frame: the whole live loop runs at ~28 frames/s. 
 (`scripts/distill_data.py` then `scripts/train_student.py`, ~1 h of CPU) and, the first time on a session, ~2 min to read its video.
 The teacher needs 0.3 s per frame and the cache of `scripts/dl_features.py`. Models are trained in a few seconds (boosting/MLP: 15-30 s)
 on the profile's last complete session, nothing is saved. A calibration is followed by the live dot; `m` goes back to the menu.
+The live screen shows, bottom right, the camera with the face outline of the last calibration (thick, green once your live outline matches)
+and what to do to sit where you were while the points were taken; `p` hides it. The UniGaze **student** (`unistudent`: ResNet18 on the
+ETH-XGaze-normalised face, ~45 ms per frame, `scripts/distill_unigaze_data.py` then `scripts/train_unistudent.py`) is the default for y.
 Steps: 0 preparation (preview + five lights: face, distance, centring, light, frame rate; 2.5 s on the centre for the noise floor;
 5 requested blinks), 1 fixations (25 points + 8 never-learned validation points, each accepted automatically only when the
 eye really landed, stayed still and is where the fast model expects it), 2 head moves with the eyes held on a point,

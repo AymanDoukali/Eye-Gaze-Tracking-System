@@ -15,6 +15,7 @@ from gazetrack.features import BlinkDetector, Features, extract_features
 from gazetrack.filters import OneEuroFilter
 from gazetrack.landmarks import FaceLandmarker
 from gazetrack.model import GazeModel
+from gazetrack.protocol import FACE_OVAL
 
 
 @dataclass
@@ -39,12 +40,14 @@ class GazeTracker:
         self._blink = BlinkDetector()
         self._blink_until = -np.inf  # eyelid still moving until then
         self._last: GazeEstimate | None = None
+        self.outline = None  # face outline (36 points, camera px) of the latest observed frame, None without a face
 
     def observe(self, frame: np.ndarray, t: float | None = None) -> Features | None:
         """Features of the face in `frame`, or None if no face is found. `t`: capture time on the
         `time.perf_counter` clock (default: now); `feats.raw` is the Face (landmarks, pose, blendshapes)."""
         now = time.perf_counter() if t is None else t
         face = self._landmarker.detect(frame, now)
+        self.outline = None if face is None else np.asarray(face.points)[list(FACE_OVAL), :2]
         if face is None:
             return None
         feats = extract_features(face.points, face.pose)

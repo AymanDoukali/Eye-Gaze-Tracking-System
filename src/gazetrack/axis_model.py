@@ -19,7 +19,7 @@ from gazetrack.bench import Dataset, Tuned, attach_l2cs, attach_student, attach_
 from gazetrack.config import DATA_DIR, PURGE_S
 from gazetrack.features import FEATURE_NAMES, X_NAMES, Y_NAMES, axis_features
 from gazetrack.model import GazeModel
-from gazetrack.regressors import MLPEnsemble, ResidualOf
+from gazetrack.regressors import MLPEnsemble, ResidualMap, ResidualOf
 from gazetrack.session import grouped_folds
 
 ELLIPSE_COV_SCALE = 1.21  # = 1.10 ** 2: the out-of-fold residuals of a calibration are a little optimistic (step 4.3)
@@ -27,6 +27,10 @@ L2CS_NAMES = ("l2cs_pitch", "l2cs_yaw")
 STUDENT_NAMES = ("student_pitch", "student_yaw")
 UNISTUDENT_NAMES = ("su_pitch", "su_yaw")  # UniGaze student, gaze in the real camera (step 8.5)
 HGB_GRID = {"max_depth": [2, 3], "learning_rate": [0.03, 0.1]}
+LIVE_PRIOR_PX = 40.0  # size of the corrections the live labels may ask for
+LIVE_LABELS = 24  # shortcut: the live map keeps the latest labels only, the posture of older ones is gone; replayed up to 18
+JUDGE_LABELS = 12  # labels over which the live map must do at least as well as the base model
+LABEL_MAX_PX = 300.0  # a live label further than this from the estimate is refused: the user was not looking there
 
 
 def _hgb(max_depth, learning_rate):
@@ -100,7 +104,10 @@ def l2cs_missing(session_path) -> str | None:
 
 
 class PerAxisModel(GazeModel):
-    """A GazeModel whose x and y come from two independent configurations. Same interface: `predict_frame`, `ellipse`, blinks."""
+    """A GazeModel whose x and y come from two independent configurations. Same interface: `predict_frame`, `ellipse`, blinks.
+
+    prediction = regressors (frozen after the calibration) + calibration map (the errors the calibration itself shows) + live map
+    (the labels given while the demo runs, `add_label`)."""
 
     kind = "per_axis"
 
@@ -111,6 +118,11 @@ class PerAxisModel(GazeModel):
         self.models = [None, None]
         self._nets = {}
         self.skipped = []  # history sessions left out because their video cannot feed a network
+        self.cal_map = ResidualMap(self.screen_size, [], [])
+        self.full_history = False  # trained on the earlier sessions too
+        self.target_error_px = None  # median error of a calibration target predicted without it: what a live label is compared to
+        self.seen = np.empty((0, 3))  # x, y, error px of every calibration target: where the model is weak
+        self.clear_labels()
 
     @classmethod
     def from_session(cls, path, config_x: str = DEFAULT, config_y: str = DEFAULT, history=()) -> PerAxisModel:
@@ -131,15 +143,22 @@ class PerAxisModel(GazeModel):
                 attach_unistudent(ds, p)
             parts.append(ds)
         ds = concat_datasets(parts) if len(parts) > 1 else parts[0]
-        model = cls(ds.screen, config_x, config_y).fit_dataset(ds)
-        model.skipped = skipped
+        model = cls(ds.screen, config_x, config_y).fit_dataset(ds, n_last=len(parts[-1].t))
+        model.skipped, model.full_history = skipped, bool(history)
         return model
 
-    def fit_dataset(self, ds: Dataset, k: int = 8) -> PerAxisModel:
+    def __getstate__(self):  # a checkpoint: the configurations are lambdas (rebuilt from their names), the networks are files of their own
+        return {k: v for k, v in self.__dict__.items() if k not in ("configs", "_nets")}
+
+    def __setstate__(self, state):
+        self.__dict__.update(state, configs=tuple(CONFIGS[c] for c in state["config_names"]), _nets={})
+
+    def fit_dataset(self, ds: Dataset, k: int = 8, n_last: int | None = None) -> PerAxisModel:
+        """`n_last`: the calibration map only learns from the last `n_last` rows (default: all). Earlier sessions have their own errors."""
         scale = np.asarray(self.screen_size, float)
         Y = ds.y / scale
         folds = grouped_folds(ds.group, ds.t, k=k, purge_s=PURGE_S, seed=0)
-        residual = np.full(ds.y.shape, np.nan)
+        residual = np.full(ds.y.shape, np.nan)  # prediction - target
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             for axis, cfg in enumerate(self.configs):
@@ -148,7 +167,12 @@ class PerAxisModel(GazeModel):
                     residual[te, axis] = (cfg.make(ds.group[tr], ds.t[tr]).fit(X[tr], Y[tr, axis]).predict(X[te]) - Y[te, axis]) * scale[axis]
                 self.models[axis] = cfg.make(ds.group, ds.t).fit(X, Y[:, axis])
         ok = ~np.isnan(residual).any(axis=1)
-        self.cov_px = np.cov(residual[ok].T) * ELLIPSE_COV_SCALE
+        last = ok & (np.arange(len(ok)) >= len(ok) - (n_last or len(ok)))
+        m = np.array([np.median(np.c_[ds.y, residual][last & (ds.group == g)], axis=0) for g in np.unique(ds.group[last])])  # one row per target
+        self.cal_map = ResidualMap(self.screen_size, m[:, :2] + m[:, 2:], -m[:, 2:])
+        error = np.hypot(m[:, 2], m[:, 3])
+        self.target_error_px, self.seen = float(np.median(error)), np.c_[m[:, :2], error]
+        self.cov_px = np.cov(residual[ok].T) * ELLIPSE_COV_SCALE  # before the maps: a little wide, they gain ~5 px on a fresh calibration
         self.cv_error_px = float(np.linalg.norm(residual[ok], axis=1).mean())
         A = np.c_[np.ones(len(Y)), Y[:, 1], ds.feat[FEATURE_NAMES[5]]]  # open-eye EAR ~ a + b y/H + c head pitch (GazeModel.fit)
         self.ear_coef = np.linalg.lstsq(A, ds.feat["ear"], rcond=None)[0]
@@ -180,11 +204,60 @@ class PerAxisModel(GazeModel):
             v.update(su_pitch=pitch, su_yaw=yaw)
         return v
 
+    def base_rows(self, feat: dict) -> np.ndarray:
+        """(n, 2) px, not clipped: the regressors alone, from the variables by name. This is what a live label is attached to."""
+        return np.column_stack([m.predict(np.column_stack([feat[n] for n in cfg.names(a)])) * self.screen_size[a]
+                                for a, (m, cfg) in enumerate(zip(self.models, self.configs, strict=True))])
+
+    def corrected(self, base, live: bool = True) -> np.ndarray:
+        """(n, 2) base predictions -> px with the maps added. `live=False`: the base model, as it left the calibration."""
+        base = np.atleast_2d(base)
+        out = base + self.cal_map(base)
+        return out + self.live_map(base) if live else out
+
     def predict_frame(self, feats, frame=None) -> np.ndarray:
-        v = self.values(feats, frame)
-        scale = np.asarray(self.screen_size, float)
-        pred = [m.predict(np.array([[v[n] for n in cfg.names(a)]]))[0] for a, (m, cfg) in enumerate(zip(self.models, self.configs, strict=True))]
-        return np.clip(np.array([pred]) * scale, 0, scale - 1)
+        self.last_values = self.values(feats, frame)
+        base = self.base_rows({k: [v] for k, v in self.last_values.items()})
+        return np.clip(self.corrected(base, live=self.live_ok), 0, np.asarray(self.screen_size, float) - 1)
+
+    # ---- learning while the demo runs
+    def clear_labels(self) -> None:
+        self.labels = []  # (base px, target px, error px of the base model, of the current model, id in the live dataset); errors BEFORE learning it
+        self.live_map = ResidualMap(self.screen_size, [], [])
+
+    def add_label(self, base, target, ref: str = "") -> bool:
+        """The user was looking at `target` when the regressors said `base`. False: refused, too far from the estimate to be true."""
+        base, target = np.asarray(base, float), np.asarray(target, float)
+        errors = [float(np.hypot(*(self.corrected(base, live)[0] - target))) for live in (False, True)]
+        if min(errors) > LABEL_MAX_PX:
+            return False
+        self.labels.append((base, target, *errors, ref))
+        self._fit_live()
+        return True
+
+    def undo_label(self) -> None:
+        self.labels.pop()
+        self._fit_live()
+
+    def _fit_live(self) -> None:
+        """From scratch each time: the model is a function of the calibration and of the list of labels, nothing piles up."""
+        last = self.labels[-LIVE_LABELS:]
+        base, target = (np.array([p[i] for p in last]).reshape(-1, 2) for i in (0, 1))
+        self.live_map = ResidualMap(self.screen_size, base, target - self.corrected(base, live=False) if last else [], LIVE_PRIOR_PX)
+
+    def recent_errors(self, n: int = 6):
+        """(base model, current model) median error px over the last `n` labels, each measured before it was learned; None without labels."""
+        return tuple(np.median([p[2:4] for p in self.labels[-n:]], axis=0)) if self.labels else None
+
+    @property
+    def live_ok(self) -> bool:
+        """False once the live map did worse than the base model on the last JUDGE_LABELS labels: the base model is then used."""
+        last = self.labels[-JUDGE_LABELS:]
+        return len(last) < JUDGE_LABELS or float(np.median([p[3] - p[2] for p in last])) <= 0
+
+    def weak_points(self) -> np.ndarray:
+        """(n, 3) x, y px and error px of every target measured, calibration and live: input of protocol.refresh_targets."""
+        return np.vstack([self.seen, *([*p[1], p[3]] for p in self.labels)])
 
     def predict(self, X):
         raise NotImplementedError("a per-axis model needs the whole frame: use predict_frame")

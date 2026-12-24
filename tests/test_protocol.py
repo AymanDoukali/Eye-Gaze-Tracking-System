@@ -11,6 +11,7 @@ from gazetrack.protocol import (
     head_compensation,
     lag_diagnostic,
     pursuit_lost,
+    refresh_targets,
     session_plan,
 )
 
@@ -320,3 +321,15 @@ def test_coverage_driven_sweeps_fill_the_edges_the_random_ones_leave_empty():
     assert np.median([c[edge].min() for c in ada]) >= 80  # every edge cell gets a real share (random: ~30)
     assert np.median([c[edge].mean() for c in ada]) > 1.5 * np.median([c[edge].mean() for c in rnd])
     assert (SweepPath(SCREEN, 20, 3).target_at(0.0) == SweepPath(SCREEN, 20, 3, cover=None).target_at(0.0)).all()  # no cover: as before
+
+
+def test_a_refresh_starts_from_the_weak_area_and_covers_the_screen():
+    grid = np.array([(x, y) for x in (100, 500, 960, 1400, 1800) for y in (60, 300, 540, 800, 1020)], float)
+    error = np.where((grid[:, 0] > 1300) & (grid[:, 1] > 700), 200.0, 40.0)
+    dots = refresh_targets((1920, 1080), np.c_[grid, error], candidates=grid)
+    xy = np.array([(d.x, d.y) for d in dots])
+    assert len({tuple(p) for p in xy}) == 6
+    assert ((xy[:, 0] > 1300) & (xy[:, 1] > 700)).sum() >= 2  # 4 of the 25 nodes are weak
+    assert xy[:, 0].min() < 600 and xy[:, 1].min() < 400
+    default = refresh_targets((1920, 1080), np.c_[grid, error])
+    assert all(0 < d.x < 1920 and 0 < d.y < 1080 for d in default)

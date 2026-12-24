@@ -1,8 +1,11 @@
+import io
+
+import joblib
 import numpy as np
 import pytest
 
 from gazetrack.axis_model import CONFIGS, PerAxisModel
-from gazetrack.bench import Dataset
+from gazetrack.bench import Dataset, concat_datasets
 from gazetrack.features import FEATURE_NAMES, axis_features, extract_features
 from gazetrack.landmarks import Face
 from test_features import _frame
@@ -82,3 +85,51 @@ def test_a_network_config_leaves_out_history_sessions_whose_video_cannot_be_read
     model = PerAxisModel.from_session("last", "ridge", "unistudent", history=["old"])
     assert model.skipped == ["old"]
     assert PerAxisModel.from_session("last", "ridge", "ridge", history=["old"]).skipped == []  # no network: the video is not needed
+
+
+def test_a_label_corrects_its_own_area_only_and_can_be_undone():
+    ds, *_ = _session()
+    model = PerAxisModel(SCREEN).fit_dataset(ds)
+    here, far = np.array([[200.0, 150.0]]), np.array([[950.0, 560.0]])
+    before = model.corrected(np.vstack([here, far]))
+    assert model.add_label(here[0], before[0] + [80, 0])
+    after = model.corrected(np.vstack([here, far]))
+    assert after[0, 0] - before[0, 0] == pytest.approx(40, abs=1)  # one label: half of its error
+    assert np.abs(after[1] - before[1]).max() < 1
+    assert model.recent_errors() == pytest.approx((80, 80))  # measured before it was learned
+    model.undo_label()
+    assert np.allclose(model.corrected(np.vstack([here, far])), before) and model.recent_errors() is None
+
+
+def test_a_label_far_from_the_estimate_is_refused():
+    model = PerAxisModel(SCREEN).fit_dataset(_session()[0])
+    assert not model.add_label([200.0, 150.0], [900.0, 500.0]) and not model.labels
+
+
+def test_the_live_map_is_dropped_when_the_base_model_does_better():
+    model = PerAxisModel(SCREEN).fit_dataset(_session()[0])
+    spot = np.array([500.0, 300.0])
+    truth = model.corrected(spot, live=False)[0]
+    for i in range(12):  # contradictory labels: what one teaches is wrong for the next
+        assert model.live_ok
+        model.add_label(spot, truth + [150 if i % 2 else -150, 0])
+    assert not model.live_ok
+
+
+def test_a_model_saved_with_its_labels_predicts_the_same_once_loaded():
+    ds, pts, pose, _ = _session()
+    model = PerAxisModel(SCREEN, "ridge", "boost").fit_dataset(ds)
+    model.add_label([200.0, 150.0], [260.0, 150.0])
+    buffer = io.BytesIO()
+    joblib.dump(model, buffer)
+    buffer.seek(0)
+    feats = extract_features(pts[7], pose[7])
+    feats.raw = Face(pts[7], pose[7])
+    assert np.array_equal(joblib.load(buffer).predict_frame(feats), model.predict_frame(feats))
+
+
+def test_the_calibration_map_ignores_the_history_rows():
+    old, last = _session(seed=1)[0], _session(seed=2)[0]
+    old.y = old.y + 200  # another day, another shift
+    model = PerAxisModel(SCREEN).fit_dataset(concat_datasets([old, last]), n_last=len(last.t))
+    assert len(model.seen) == len(np.unique(last.group))

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import numpy as np
 from sklearn.base import BaseEstimator, RegressorMixin, clone
+from sklearn.gaussian_process import GaussianProcessRegressor
+from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -155,3 +157,24 @@ class SessionRidge(RegressorMixin, BaseEstimator):
         known = O.sum(1) > 0
         icpt = np.where(known[:, None] if self.coef_.ndim > 1 else known, O @ self.coef_[k:], np.mean(self.coef_[k:], axis=0))
         return self.scaler_.transform(F) @ self.coef_[:k] + icpt
+
+
+class ResidualMap:
+    """Correction (px) to add to a prediction, learned from the errors seen at a few places of the screen.
+
+    A Gaussian process on the predicted position, with fixed settings (nothing is tuned on a handful of labels): one label corrects
+    half of its own error, agreeing neighbours correct more, and the correction fades to 0 away from every label."""
+
+    LENGTH, NOISE_PX = 0.25, 40.0  # share of the screen a label reaches; scatter of a label around the true local error
+
+    def __init__(self, screen, points_px, residuals_px, prior_px: float = 40.0):
+        self.scale = np.asarray(screen, float)
+        self._gp = None
+        if len(points_px):
+            kernel = ConstantKernel(prior_px**2, "fixed") * RBF(self.LENGTH, "fixed") + WhiteKernel(self.NOISE_PX**2, "fixed")
+            self._gp = GaussianProcessRegressor(kernel, optimizer=None).fit(np.asarray(points_px, float) / self.scale, np.asarray(residuals_px, float))
+
+    def __call__(self, points_px) -> np.ndarray:
+        """(n, 2) predictions in px -> (n, 2) corrections in px."""
+        P = np.asarray(points_px, float)
+        return np.zeros_like(P) if self._gp is None else self._gp.predict(P / self.scale)

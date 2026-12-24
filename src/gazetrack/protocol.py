@@ -89,6 +89,22 @@ def session_plan(screen_size, seed: int = 0, quick: bool = False) -> list[Target
     return plan
 
 
+def refresh_targets(screen_size, seen, n: int = 6, seed: int = 0, candidates=None) -> list[Target]:
+    """The `n` dots of a live refresh: far from each other, and first where the model is weak. `seen`: (m, 3) x, y px and error px
+    of the targets already measured. `candidates` (px): default the 5x5 nodes of the calibration, shifted at random."""
+    if candidates is None:
+        candidates = [(t.x, t.y) for t in session_plan(screen_size, seed) if t.kind == "fixation"]
+    P, S, scale = np.asarray(candidates, float), np.asarray(seen, float), np.asarray(screen_size, float)
+    near = np.exp(-(((P[:, None] - S[None, :, :2]) / scale / 0.2) ** 2).sum(2) / 2)
+    weak = near @ S[:, 2] / near.sum(1)  # local mean error
+    chosen = [int(weak.argmax())]
+    while len(chosen) < n:
+        gap = np.hypot(*((P[:, None] - P[chosen]) / scale).T).min(0)  # 0 for those already chosen
+        chosen.append(int((gap * weak).argmax()))
+    dots = [Target(*P[i], "fixation", id=k) for k, i in enumerate(chosen)]
+    return _order(dots, None, np.random.default_rng(seed), PROTO["min_jump"] * np.hypot(*screen_size))
+
+
 class TrialQueue:
     """Targets still to show. A failed anchor is redone at once (the fast model depends on it), any other
     goes to the end; after `max_retries` retries the target is given up (status failed)."""

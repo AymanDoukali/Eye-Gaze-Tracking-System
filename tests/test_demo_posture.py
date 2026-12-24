@@ -23,3 +23,13 @@ def test_the_panel_turns_green_on_the_calibration_posture_and_says_what_to_do_ot
     assert not g.matched and g.hint(OVAL + [150, 0]) == "Decalez-vous vers la gauche"
     app.posture_panel(canvas, frame, g, None, 2.0)  # no face: still draws the panel and the calibration outline
     assert not g.matched and g.hint(None) == "Placez votre visage devant la camera"
+
+
+def test_only_complete_sessions_of_this_screen_are_history(tmp_path, monkeypatch):
+    meta = {"a": {"status": "complet", "screen_size": [1920, 1080]}, "b": {"status": "incomplet", "screen_size": [1920, 1080]},
+            "c": {"status": "complet", "screen_size": [1366, 768]}, "d": {"status": "complet", "screen_size": [1920, 1080]}}
+    for k in meta:
+        (tmp_path / f"calibration-{k}.npz").touch()
+    monkeypatch.setattr(app, "is_schema3", lambda p: True)
+    monkeypatch.setattr(app, "load_session3", lambda p: {"meta": meta[Path(p).stem.removeprefix("calibration-")]})
+    assert [p.stem for p in app.complete_sessions(tmp_path, (1920, 1080))] == ["calibration-a", "calibration-d"]

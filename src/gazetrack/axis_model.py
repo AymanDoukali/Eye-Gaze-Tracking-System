@@ -15,7 +15,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from gazetrack.bench import Dataset, Tuned, attach_l2cs, attach_student, attach_unistudent, load_dataset, ridge
+from gazetrack.bench import Dataset, Tuned, attach_l2cs, attach_student, attach_unistudent, concat_datasets, load_dataset, ridge
 from gazetrack.config import DATA_DIR, PURGE_S
 from gazetrack.features import FEATURE_NAMES, X_NAMES, Y_NAMES, axis_features
 from gazetrack.model import GazeModel
@@ -57,6 +57,12 @@ CONFIGS = {
                              lambda g, t: ridge(1.0), network="unistudent"),
 }
 DEFAULT = "ridge"
+
+
+def _video_aligned(path) -> bool:
+    from gazetrack.dl import video_aligned
+
+    return video_aligned(path)
 
 
 def student_missing() -> str | None:
@@ -104,18 +110,30 @@ class PerAxisModel(GazeModel):
         self.configs = tuple(CONFIGS[c] for c in self.config_names)
         self.models = [None, None]
         self._nets = {}
+        self.skipped = []  # history sessions left out because their video cannot feed a network
 
     @classmethod
-    def from_session(cls, path, config_x: str = DEFAULT, config_y: str = DEFAULT) -> PerAxisModel:
-        ds = load_dataset(path)
-        nets = {CONFIGS[c].network for c in (config_x, config_y)}
-        if "l2cs" in nets:
-            attach_l2cs(ds, path)
-        if "student" in nets:
-            attach_student(ds, path)
-        if "unistudent" in nets:
-            attach_unistudent(ds, path)
-        return cls(ds.screen, config_x, config_y).fit_dataset(ds)
+    def from_session(cls, path, config_x: str = DEFAULT, config_y: str = DEFAULT, history=()) -> PerAxisModel:
+        """Trained on the train frames of `path`, plus those of the earlier sessions `history` (same screen) if any.
+        shortcut: a network config computes its angles on every session's video the first time (~3 min each, then cached)."""
+        nets = {CONFIGS[c].network for c in (config_x, config_y)} - {None}
+        parts, skipped = [], []
+        for p in (*history, path):
+            if nets and p != path and not _video_aligned(p):  # a network needs the video: such a session cannot join the history
+                skipped.append(str(p))
+                continue
+            ds = load_dataset(p)
+            if "l2cs" in nets:
+                attach_l2cs(ds, p)
+            if "student" in nets:
+                attach_student(ds, p)
+            if "unistudent" in nets:
+                attach_unistudent(ds, p)
+            parts.append(ds)
+        ds = concat_datasets(parts) if len(parts) > 1 else parts[0]
+        model = cls(ds.screen, config_x, config_y).fit_dataset(ds)
+        model.skipped = skipped
+        return model
 
     def fit_dataset(self, ds: Dataset, k: int = 8) -> PerAxisModel:
         scale = np.asarray(self.screen_size, float)

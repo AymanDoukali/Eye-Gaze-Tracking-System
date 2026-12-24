@@ -41,7 +41,9 @@ ridge + the **student** network's angles, ridge + the L2CS-Net teacher's angles)
 imitates L2CS-Net in 22 ms per frame: the whole live loop runs at ~28 frames/s. It needs the `dl` group, `models/student/`
 (`scripts/distill_data.py` then `scripts/train_student.py`, ~1 h of CPU) and, the first time on a session, ~2 min to read its video.
 The teacher needs 0.3 s per frame and the cache of `scripts/dl_features.py`. Models are trained in a few seconds (boosting/MLP: 15-30 s)
-on the profile's last complete session, nothing is saved. A calibration is followed by the live dot; `m` goes back to the menu.
+on the profile's last complete session, nothing is saved. After a calibration (complete or quick) a **configuration menu** opens, the same as the demo's: the configuration of x, of y, and the data the
+models are trained on, **the last calibration alone** or **every complete session of the profile** (the history). Echap keeps the model fitted at the end of the
+calibration (MLP on the 6 base variables, trained on this session + the history). Then the live dot; `m` goes back to the menu.
 The live screen shows, bottom right, the camera with the face outline of the last calibration (thick, green once your live outline matches)
 and what to do to sit where you were while the points were taken; `p` hides it. The UniGaze **student** (`unistudent`: ResNet18 on the
 ETH-XGaze-normalised face, ~45 ms per frame, `scripts/distill_unigaze_data.py` then `scripts/train_unistudent.py`) is the default for y.

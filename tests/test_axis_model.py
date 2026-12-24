@@ -57,3 +57,28 @@ def test_unistudent_config_takes_its_two_variables_from_the_live_frame(monkeypat
     feats.raw = Face(pts[7], pose[7])
     pred = model.predict_frame(feats, "FRAME")[0]
     assert seen == [("net", "FRAME")] and abs(pred[1] - y[7, 1]) < 5
+
+
+def test_history_sessions_are_added_to_the_training_rows(monkeypatch):
+    from gazetrack import axis_model
+
+    sets = {"old": _session(seed=1)[0], "last": _session(seed=2)[0]}
+    monkeypatch.setattr(axis_model, "load_dataset", lambda p: sets[p])
+    alone = PerAxisModel.from_session("last", "ridge", "ridge")
+    pooled = PerAxisModel.from_session("last", "ridge", "ridge", history=["old"])
+    assert alone.cv_error_px < 60 and pooled.cv_error_px < 60
+    assert not np.allclose(alone.models[0].named_steps["ridge"].coef_, pooled.models[0].named_steps["ridge"].coef_)
+
+
+def test_a_network_config_leaves_out_history_sessions_whose_video_cannot_be_read(monkeypatch):
+    from gazetrack import axis_model
+
+    sets = {"old": _session(seed=1)[0], "last": _session(seed=2)[0]}
+    for d in sets.values():
+        d.feat.update(su_pitch=d.feat["ear"] * 0, su_yaw=d.feat["ear"] * 0)
+    monkeypatch.setattr(axis_model, "load_dataset", lambda p: sets[p])
+    monkeypatch.setattr(axis_model, "attach_unistudent", lambda ds, p: None)
+    monkeypatch.setattr(axis_model, "_video_aligned", lambda p: p != "old")
+    model = PerAxisModel.from_session("last", "ridge", "unistudent", history=["old"])
+    assert model.skipped == ["old"]
+    assert PerAxisModel.from_session("last", "ridge", "ridge", history=["old"]).skipped == []  # no network: the video is not needed

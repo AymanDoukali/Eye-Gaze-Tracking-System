@@ -232,14 +232,40 @@ def calibrate(cam, tracker, screen, folder, quick, cam_fps, mon_mm, tuning=None)
         rec.save(video_frames_dropped=video.dropped, video_file=npz.with_suffix(".avi").name)
     res = runner.result
     if not res or "model" not in res:
-        return None, "quit"
+        return None, "quit", npz
     model, rep = res["model"], res["report"]
     log_to_mlflow(npz, {"mode": rec.meta["mode"], "screen": f"{screen[0]}x{screen[1]}", "model": model.kind,
                         "n_history": model.n_history, "rho": rec.meta.get("rho", "")},
                   {"val_median_px": rep.median_px, "val_p90_px": rep.p90_px, "cv_error_px": model.cv_error_px,
                    "cam_fps": cam_fps, "drift_sigma0": rec.meta.get("drift_sigma0", float("nan"))})
     print(f"{rep} | model={model.kind} cv={model.cv_error_px:.0f}px history={model.n_history} frames")
-    return model, res["action"]
+    return model, res["action"], npz
+
+
+def complete_sessions(folder, screen) -> list:
+    """Paths of every complete session of this profile on this screen, oldest first (the incomplete ones never train a model)."""
+    return [Path(p) for p in sorted(glob.glob(str(folder / "calibration-*.npz")))
+            if is_schema3(p) and load_session3(p)["meta"].get("status") == "complet" and list(load_session3(p)["meta"]["screen_size"]) == list(screen)]
+
+
+def pick_and_train(screen, folder, last, escape):
+    """The configuration menu (x, y, data) then the training. `last`: the session just recorded or the latest one. Returns
+    (model, label), or None on Echap."""
+    sessions = [p for p in complete_sessions(folder, screen) if p != last]  # the earlier ones: the history
+    gaps = {"unistudent": unistudent_missing(), "student": student_missing(),
+            "l2cs": next((why for p in (*sessions, last) if (why := l2cs_missing(p))), None)}  # l2cs: every session needs its cache
+    keys = [k for k, c in CONFIGS.items() if not c.network] + [k for k, why in gaps.items() if why is None]
+    notes = [f"Derniere calibration : {last.name}   |   historique : {len(sessions)} session(s) completes avant elle",
+             "Historique : les sessions anciennes ont chacune un biais vertical propre (mesure : +15 a +48 px en y quand on en ajoute une)",
+             "Reseau : premier calcul des angles ~3 min par session (ensuite en cache)", *[f"{k} : {why}" for k, why in gaps.items() if why]]
+    chosen = choose_configs(screen, keys, notes=notes, escape=escape,
+                            defaults=("unistudent",) * 2 if gaps["unistudent"] is None else (DEFAULT, "student"))  # UniGaze student on both axes (8.5)
+    if chosen is None:
+        return None
+    cx, cy, full = chosen
+    model = train_demo_model(screen, last, cx, cy, sessions if full else ())
+    left_out = f" ({len(model.skipped)} sans video exploitable)" if model.skipped else ""
+    return model, f"x : {CONFIGS[cx].label}   |   y : {CONFIGS[cy].label}   |   {'historique' if full else 'derniere calibration'}{left_out}"
 
 
 def posture_guide(folder, screen):
@@ -333,43 +359,48 @@ def menu(screen, title, options, notes=(), selected=0):
             return k - ord("1")
 
 
-def choose_configs(screen, keys, notes=(), defaults=(DEFAULT, DEFAULT)):
-    """Two columns, x and y, each with the model configurations. Left/Right switch column, Up/Down change the
-    configuration, Enter validates. Returns (config of x, config of y), or None on Echap."""
-    pick, side = [keys.index(d) if d in keys else 0 for d in defaults], 0
+DATA_CHOICES = ("Derniere calibration seule", "Toutes les sessions completes (historique)")
+
+
+def choose_configs(screen, keys, notes=(), defaults=(DEFAULT, DEFAULT), escape="retour"):
+    """Three columns: the configuration of x, of y, and the data they are trained on (DATA_CHOICES). Left/Right (or Tab) switch
+    column, Up/Down change the choice, Enter validates. Returns (config of x, config of y, True for the whole history), or None on Echap."""
+    cols = [("x (horizontal)", [CONFIGS[k].label for k in keys]), ("y (vertical)", [CONFIGS[k].label for k in keys]),
+            ("donnees d'entrainement", list(DATA_CHOICES))]
+    pick, side = [keys.index(d) if d in keys else 0 for d in defaults] + [0], 0
     while True:
         canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
-        text(canvas, ["Demo : configuration des modeles"], y0=screen[1] // 6, scale=1.2)
-        for col, name in enumerate(("x (horizontal)", "y (vertical)")):
-            cx = screen[0] // 4 + col * screen[0] // 2
-            text(canvas, [name], y0=screen[1] // 3, color=(0, 220, 255) if col == side else (255, 255, 255), scale=1.0, cx=cx)
-            for i, key in enumerate(keys):
-                text(canvas, [f"{'>' if i == pick[col] else ' '} {CONFIGS[key].label}"], y0=screen[1] // 3 + 60 + 50 * i,
-                     color=(255, 255, 255) if i == pick[col] else (190, 190, 190), scale=0.7 if i != pick[col] else 0.75, cx=cx)
-        text(canvas, [*notes, "", "Gauche/Droite : x ou y   |   Haut/Bas : configuration   |   Entree : lancer   |   Echap : retour"],
+        text(canvas, ["Configuration des modeles"], y0=screen[1] // 6, scale=1.2)
+        for col, (name, labels) in enumerate(cols):
+            cx = screen[0] * (2 * col + 1) // 6
+            text(canvas, [name], y0=screen[1] // 3, color=(0, 220, 255) if col == side else (255, 255, 255), scale=0.95, cx=cx)
+            for i, label in enumerate(labels):
+                text(canvas, [f"{'>' if i == pick[col] else ' '} {label}"], y0=screen[1] // 3 + 60 + 50 * i,
+                     color=(255, 255, 255) if i == pick[col] else (190, 190, 190), scale=0.6 if i != pick[col] else 0.65, cx=cx)
+        text(canvas, [*notes, "", f"Gauche/Droite : colonne   |   Haut/Bas : choix   |   Entree : lancer   |   Echap : {escape}"],
              y0=screen[1] - 40 * (len(notes) + 2) - 20, color=(220, 220, 220), scale=0.6, step=36)
         cv2.imshow(WIN, canvas)
         k = cv2.waitKeyEx(30)
         if k == ESC:
             return None
         if k in (LEFT, RIGHT, TAB):
-            side = 1 - side
+            side = (side + (-1 if k == LEFT else 1)) % len(cols)
         elif k in (UP, DOWN):
-            pick[side] = (pick[side] + (-1 if k == UP else 1)) % len(keys)
+            pick[side] = (pick[side] + (-1 if k == UP else 1)) % len(cols[side][1])
         elif k == ENTER:
-            return keys[pick[0]], keys[pick[1]]
+            return keys[pick[0]], keys[pick[1]], bool(pick[2])
 
 
-def train_demo_model(screen, path, config_x, config_y):
+def train_demo_model(screen, path, config_x, config_y, history=()):
     """PerAxisModel.from_session in a thread, the window keeps pumping events meanwhile. Returns the model."""
     box = {}
-    worker = threading.Thread(target=lambda: box.update(model=PerAxisModel.from_session(path, config_x, config_y)), daemon=True)
+    worker = threading.Thread(target=lambda: box.update(model=PerAxisModel.from_session(path, config_x, config_y, history)), daemon=True)
     worker.start()
     t0 = time.monotonic()
     while worker.is_alive():
         canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
-        text(canvas, ["Entrainement des modeles", f"x : {CONFIGS[config_x].label}", f"y : {CONFIGS[config_y].label}", "",
-                      f"{time.monotonic() - t0:.0f} s"])
+        text(canvas, ["Entrainement des modeles", f"x : {CONFIGS[config_x].label}", f"y : {CONFIGS[config_y].label}",
+                      f"{len(history) + 1} session(s)", "", f"{time.monotonic() - t0:.0f} s"])
         cv2.imshow(WIN, canvas)
         cv2.waitKey(100)
     worker.join()
@@ -412,27 +443,24 @@ def main():
                 if mode in ("complete", "quick"):
                     tuning = tune_camera(cam, tracker, screen)
                     cam_fps = cam.measure_fps()
-                    model, action = calibrate(cam, tracker, screen, folder, mode == "quick", cam_fps, mon_mm, tuning)
+                    model, action, last = calibrate(cam, tracker, screen, folder, mode == "quick", cam_fps, mon_mm, tuning)
                     if model is None:  # quit during the session (saved as incomplete): back to the menu
                         mode = "menu"
                         continue
                     tracker.model = model
                     model.save(model_path)
-                    label = f"calibration {mode}"
+                    label = f"calibration {mode} (modele de la calibration)"
                     if action == "redo":
                         continue
+                    picked = pick_and_train(screen, folder, last, "garder le modele de la calibration") if action == "start" else None
+                    if picked:
+                        tracker.model, label = picked
                 elif mode == "demo":
-                    path = (last_session(folder, screen, "complete") or last_session(folder, screen))[0]
-                    keys = [k for k, c in CONFIGS.items() if not c.network]
-                    gaps = {"unistudent": unistudent_missing(), "student": student_missing(), "l2cs": l2cs_missing(path)}
-                    keys += [k for k, why in gaps.items() if why is None]
-                    chosen = choose_configs(screen, keys, notes=[f"Entrainement sur {path.name}", *[f"{k} : {why}" for k, why in gaps.items() if why]],
-                                           defaults=("unistudent",) * 2 if gaps["unistudent"] is None else (DEFAULT, "student"))  # UniGaze student on both axes (8.5; x: 72 -> 57 px on the 2026-12-23 session, 47 vs 48 on the other)
-                    if chosen is None:
+                    picked = pick_and_train(screen, folder, last_session(folder, screen)[0], "retour")
+                    if picked is None:
                         mode = "menu"
                         continue
-                    tracker.model = train_demo_model(screen, path, *chosen)
-                    label = f"x : {CONFIGS[chosen[0]].label}   |   y : {CONFIGS[chosen[1]].label}"
+                    tracker.model, label = picked
                 if not live(cam, tracker, screen, label, posture_guide(folder, screen)):
                     break
                 mode = "menu"

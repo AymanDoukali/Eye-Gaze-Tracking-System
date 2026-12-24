@@ -343,6 +343,18 @@ def unistudent_angles(session_path, progress=None, tag: str = ""):
     return rows, npitch, nyaw, pitch, yaw
 
 
+def video_aligned(path) -> bool:
+    """The k-th written capture row is the k-th frame of the .avi (what `session_frames` relies on): false for the sessions
+    recorded before the capture rows existed, whose video cannot give a frame to a row."""
+    from pathlib import Path
+
+    from gazetrack.session import load_session3
+
+    cap = load_session3(path).get("cap")
+    video = cv2.VideoCapture(str(Path(path).with_suffix(".avi")))
+    return cap is not None and int(video.get(cv2.CAP_PROP_FRAME_COUNT)) == int((cap[:, 3] == 1).sum())
+
+
 def session_frames(s: dict, path, rows):
     """Yields (position in `rows`, BGR video frame) for the frame rows `rows` of a schema-3 session, in video order.
     The k-th written capture row is the k-th frame of the .avi (alignment checked in scripts/dl_features.py)."""

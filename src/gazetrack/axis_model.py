@@ -31,6 +31,7 @@ LIVE_PRIOR_PX = 40.0  # size of the corrections the live labels may ask for
 LIVE_LABELS = 24  # shortcut: the live map keeps the latest labels only, the posture of older ones is gone; replayed up to 18
 JUDGE_LABELS = 12  # labels over which the live map must do at least as well as the base model
 SAME_AREA = 0.15  # of the screen: two measurements closer than this are of the same area
+LIVE_PER_AREA = 3  # of those, at most this many of one area: everyday clicks pile up in the same spots
 LABEL_MAX_PX = 300.0  # a live label further than this from the estimate is refused: the user was not looking there
 
 
@@ -246,9 +247,21 @@ class PerAxisModel(GazeModel):
 
     def _fit_live(self) -> None:
         """From scratch each time: the model is a function of the calibration and of the list of labels, nothing piles up."""
-        last = self.labels[-LIVE_LABELS:]
+        last = self._live_set()
         base, target = (np.array([p[i] for p in last]).reshape(-1, 2) for i in (0, 1))
         self.live_map = ResidualMap(self.screen_size, base, target - self.corrected(base, live=False) if last else [], LIVE_PRIOR_PX)
+
+    def _live_set(self) -> list:
+        """The labels the live map learns from, oldest first: the latest ones, no area taking more than its share.
+        shortcut: walks the whole list at each new label, fine for a few thousand."""
+        where = np.array([p[0] for p in self.labels]).reshape(-1, 2) / np.asarray(self.screen_size, float)  # where the map acts
+        kept: list = []
+        for i in range(len(where) - 1, -1, -1):
+            if np.count_nonzero(np.hypot(*(where[kept] - where[i]).T) <= SAME_AREA) < LIVE_PER_AREA:
+                kept.append(i)
+                if len(kept) == LIVE_LABELS:
+                    break
+        return [self.labels[i] for i in kept[::-1]]
 
     def recent_errors(self, n: int = 6):
         """(base model, current model) median error px over the last `n` labels, each measured before it was learned; None without labels."""

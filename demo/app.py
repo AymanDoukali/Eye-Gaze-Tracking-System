@@ -39,7 +39,8 @@ from gazetrack.config import (
     USE_HISTORY,
     WINDOW_NAME,
 )
-from gazetrack.continuous import LiveLearning, Refresh, click_frames, load_labels
+from gazetrack.continuous import LiveLearning, Refresh, learn_click, load_labels
+from gazetrack.desktop import follow
 from gazetrack.history import load_history
 from gazetrack.protocol import HeadGuide, local_error, refresh_targets
 from gazetrack.recording import VideoRecorder, check_disk
@@ -376,6 +377,11 @@ def error_grid(canvas, model):
             cv2.drawMarker(canvas, ((x0 + x1) // 2, (y0 + y1) // 2 + 70), (255, 255, 255), cv2.MARKER_CROSS, 24, 2)
 
 
+def open_window():
+    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
+
 FILTER_LABELS = {"changepoint": "fixation", "one_euro": "One Euro"}
 
 
@@ -412,12 +418,7 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
             if mouse["click"]:
                 x, y, t_click = mouse["click"]
                 mouse["click"] = None
-                frames, why = click_frames(learning.model, recent, t_click)
-                if frames:
-                    [(ok, error)] = learning.learn([((x, y), "click", frames)])
-                    message = f"Corrige (l'erreur etait de {error:.0f} px)" if ok else f"Refuse : {error:.0f} px de l'estimation, trop loin"
-                else:
-                    message = f"Refuse : {why}"
+                _, message = learn_click(learning, recent, (x, y), t_click)
                 message_until = now + MESSAGE_S
             visible = time.perf_counter() < mouse["until"]
             if visible != cursor:
@@ -439,7 +440,7 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
                 cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
             keys = f"FPS {fps:.0f}   m: menu   Echap: quitter" + ("   p: silhouette" if guide is not None else "")
             keys += f"   f: filtre ({FILTER_LABELS[tracker.filter_kind]})"
-            lines = [keys + ("   e: grille d'erreur   c: rafraichir   u: annuler   clic: corriger" if learning else ""), label]
+            lines = [keys + ("   w: travailler   e: grille d'erreur   c: rafraichir   u: annuler   clic: corriger" if learning else ""), label]
             if learning:
                 lines += [learning_status(learning.model, learning.name), message if now < message_until else ""]
             text(canvas, lines, y0=40, scale=0.7, step=32)
@@ -453,6 +454,21 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
                 tracker.use_filter("one_euro" if tracker.filter_kind == "changepoint" else "changepoint")
             if k in (ord("m"), ord("r")):
                 return True
+            if k == ord("w") and learning:  # the screen is given back: the gaze is followed over the usual applications
+                if cursor:
+                    set_cursor(False)
+                    cursor = False
+                cv2.destroyWindow(WIN)
+                cv2.waitKey(1)
+                monitor = get_monitors()[0]
+                try:
+                    follow(cam, tracker, screen, (monitor.x, monitor.y), learning)
+                finally:
+                    open_window()
+                    cv2.setMouseCallback(WIN, on_mouse)
+                idx, last_t = -1, time.monotonic()
+                recent.clear()
+                mouse.update(pos=None, until=0.0, click=None)
             if k == ord("e") and learning:
                 grid = not grid
             if k == ord("c") and learning:
@@ -584,8 +600,7 @@ def main():
     screen = (mon.width, mon.height)
     mon_mm = [mon.width_mm, mon.height_mm]
 
-    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
-    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    open_window()
     ctypes.windll.user32.ShowCursor(False)  # a cursor on screen attracts the gaze
     model_path = folder / "model.joblib"
     tracker = GazeTracker(screen, GazeModel.load(model_path) if args.load else None)

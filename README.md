@@ -47,6 +47,10 @@ calibration (MLP on the 6 base variables, trained on this session + the history)
 
 **Learning while it runs** (with a model chosen in the configuration menu). The regressors stay as the calibration left them;
 a small local error map (a Gaussian process on the screen position) is added on top, learned from labels given live:
+**`w` gives you the screen back**: a ring follows your gaze over your usual applications and every left click is learned (you are
+taken to be looking where you click; white flash: learned, red: refused). Close the small "Suivi du regard" window to return. The
+camera and the network keep running; a click is stored as face landmarks and a position, no image, no window title, no key. At most
+3 of the 24 points the correction uses come from one area, so repeated clicks on a taskbar do not push the others out.
 `e` shows a 5×3 grid with the error measured around each cell and the number of calibration and live points in it (the 3 worst numbered), to know where to click;
 `c` shows 6 dots (~20 s), placed first where the model is weak; a **click** says "I was looking there" (move the mouse: the cursor
 appears; look at the spot, not at the green dot, and click); `u` cancels the last label. A label more than 300 px from the estimate, or

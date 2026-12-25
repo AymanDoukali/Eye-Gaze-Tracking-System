@@ -125,6 +125,17 @@ def test_the_live_screen_waits_without_a_face(tmp_path, monkeypatch):
     assert app.live(cam, tracker, (1000, 600), learning=learning) is False
 
 
+def test_w_leaves_the_full_screen_for_work_mode_and_comes_back(tmp_path, monkeypatch):
+    _, tracker, learning, cam = _learning(tmp_path, monkeypatch)
+    _window(monkeypatch, {3: ("key", ord("w")), 6: ("key", 27)})
+    calls = []
+    monkeypatch.setattr(app, "follow", lambda *a: calls.append("work"))
+    monkeypatch.setattr(app, "open_window", lambda: calls.append("window"))
+    monkeypatch.setattr(app.cv2, "destroyWindow", lambda win: calls.append("closed"))
+    assert app.live(cam, tracker, (1000, 600), learning=learning) is False
+    assert calls == ["closed", "work", "window"]
+
+
 def test_f_switches_the_filter(tmp_path, monkeypatch):
     _, tracker, _, cam = _learning(tmp_path, monkeypatch)
     _window(monkeypatch, {2: ("key", ord("f")), 3: ("key", 27)})

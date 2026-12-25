@@ -144,3 +144,14 @@ def test_a_live_measurement_replaces_the_older_ones_of_its_area():
     near = np.hypot(*((points[:, :2] - (x, y)) / np.array(SCREEN)).T) <= 0.15
     assert near.sum() == 1 and points[near][0, 2] == model.labels[0][3]
     assert len(points) < len(model.seen) + 1
+
+
+def test_clicks_piled_on_one_spot_do_not_push_the_other_areas_out():
+    model = PerAxisModel(SCREEN).fit_dataset(_session()[0])
+    near, far = model.corrected(np.array([200.0, 200.0]))[0], np.array([900.0, 500.0])
+    assert model.add_label(far, model.corrected(far)[0] + [120, 0])
+    before = model.corrected(far)[0]
+    for _ in range(30):
+        assert model.add_label([200.0, 200.0], near)
+    assert np.allclose(model.corrected(far)[0], before, atol=2)  # 24 latest alone would have forgotten it
+    assert len(model._live_set()) == 4

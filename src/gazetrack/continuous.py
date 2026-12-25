@@ -41,6 +41,15 @@ def click_frames(model, recent, t_click: float):
     return frames, ""
 
 
+def learn_click(learning, recent, target, t_click: float, source: str = "click"):
+    """(learned, message for the user) of one click at `target`."""
+    frames, why = click_frames(learning.model, recent, t_click)
+    if not frames:
+        return False, f"Refuse : {why}"
+    [(ok, error)] = learning.learn([(target, source, frames)])
+    return ok, f"Corrige (l'erreur etait de {error:.0f} px)" if ok else f"Refuse : {error:.0f} px de l'estimation, trop loin"
+
+
 class Refresh:
     """A few dots shown one by one, each accepted by the fixation gate of the calibration. Feed every camera frame to `push`;
     `accepted` collects (target xy, [(t, idx, feats, image)]). A refused dot is shown once more, then skipped."""
@@ -147,6 +156,7 @@ class LiveLearning:
         self.data = Path(user_folder) / "continuous" / stamp
         self.directory = Path(user_folder) / "checkpoints" / f"{stamp}-{cx}-{cy}{'-hist' if model.full_history else ''}"
         self.name, self._unsaved = "base", 0
+        self.every = CHECKPOINT_EVERY
         if not self._numbers():
             self._write(0)
 
@@ -207,7 +217,7 @@ class LiveLearning:
         save_labels(self.data, self.model.screen_size, rows,
                     {"calibration": self.stamp, "configs": list(self.model.config_names)}, name)
         self._unsaved += sum(ok for ok, _ in out)
-        if self._unsaved >= CHECKPOINT_EVERY:
+        if self._unsaved >= self.every:
             self.checkpoint()
         return out
 

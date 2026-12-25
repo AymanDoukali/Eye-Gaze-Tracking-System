@@ -89,14 +89,21 @@ def session_plan(screen_size, seed: int = 0, quick: bool = False) -> list[Target
     return plan
 
 
+def local_error(screen_size, seen, points) -> np.ndarray:
+    """(m,) px: the error measured around each of `points`, a mean of `seen` (n, 3: x, y px, error px) weighted by proximity."""
+    scale = np.asarray(screen_size, float)
+    P, S = np.asarray(points, float) / scale, np.asarray(seen, float)
+    near = np.exp(-(((P[:, None] - S[None, :, :2] / scale) / 0.2) ** 2).sum(2) / 2)
+    return near @ S[:, 2] / near.sum(1)
+
+
 def refresh_targets(screen_size, seen, n: int = 6, seed: int = 0, candidates=None) -> list[Target]:
     """The `n` dots of a live refresh: far from each other, and first where the model is weak. `seen`: (m, 3) x, y px and error px
     of the targets already measured. `candidates` (px): default the 5x5 nodes of the calibration, shifted at random."""
     if candidates is None:
         candidates = [(t.x, t.y) for t in session_plan(screen_size, seed) if t.kind == "fixation"]
-    P, S, scale = np.asarray(candidates, float), np.asarray(seen, float), np.asarray(screen_size, float)
-    near = np.exp(-(((P[:, None] - S[None, :, :2]) / scale / 0.2) ** 2).sum(2) / 2)
-    weak = near @ S[:, 2] / near.sum(1)  # local mean error
+    P, scale = np.asarray(candidates, float), np.asarray(screen_size, float)
+    weak = local_error(screen_size, seen, P)
     chosen = [int(weak.argmax())]
     while len(chosen) < n:
         gap = np.hypot(*((P[:, None] - P[chosen]) / scale).T).min(0)  # 0 for those already chosen

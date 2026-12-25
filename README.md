@@ -47,8 +47,9 @@ calibration (MLP on the 6 base variables, trained on this session + the history)
 
 **Learning while it runs** (with a model chosen in the configuration menu). The regressors stay as the calibration left them;
 a small local error map (a Gaussian process on the screen position) is added on top, learned from labels given live:
+`e` shows a 5×3 grid with the error measured around each cell (the 3 worst numbered), to know where to click;
 `c` shows 6 dots (~20 s), placed first where the model is weak; a **click** says "I was looking there" (move the mouse: the cursor
-appears and the green dot hides, look at the spot, click); `u` cancels the last label. A label more than 300 px from the estimate, or
+appears; look at the spot, not at the green dot, and click); `u` cancels the last label. A label more than 300 px from the estimate, or
 given while the gaze was moving, is refused. The screen shows the error measured on the latest labels *before* they were learned,
 for the running model and for the base model; if the map does worse over the last 12 labels, the base model is used again.
 Labels go to their own dataset, `data/<user>/continuous/<calibration>/`, never used to train a base model. Checkpoints are written

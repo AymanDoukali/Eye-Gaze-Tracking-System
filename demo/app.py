@@ -41,7 +41,7 @@ from gazetrack.config import (
 )
 from gazetrack.continuous import LiveLearning, Refresh, click_frames, load_labels
 from gazetrack.history import load_history
-from gazetrack.protocol import HeadGuide, refresh_targets
+from gazetrack.protocol import HeadGuide, local_error, refresh_targets
 from gazetrack.recording import VideoRecorder, check_disk
 from gazetrack.runner import Frame, Runner
 from gazetrack.session import SessionRecorder, is_schema3, load_session3
@@ -344,6 +344,33 @@ def refresh(cam, tracker, screen, learning):
     return [(xy, "refresh", [(t, i, f, model.values(f, image)) for t, i, f, image in frames]) for xy, frames in run.accepted]
 
 
+GRID = (5, 3)  # columns, rows of the error grid
+
+
+def error_grid(canvas, model):
+    """Each cell tinted by the error measured around it (green: the lowest, red: the highest), the 3 worst numbered."""
+    h, w = canvas.shape[:2]
+    cols, rows = GRID
+    cw, ch = w / cols, h / rows
+    err = local_error((w, h), model.weak_points(), [((c + 0.5) * cw, (r + 0.5) * ch) for r in range(rows) for c in range(cols)])
+    level = (err - err.min()) / max(np.ptp(err), 1e-6)
+    cells = [(int(i % cols * cw), int(i // cols * ch), int((i % cols + 1) * cw), int((i // cols + 1) * ch)) for i in range(len(err))]
+    tint = canvas.copy()
+    for (x0, y0, x1, y1), v in zip(cells, level, strict=True):
+        cv2.rectangle(tint, (x0, y0), (x1, y1), (0, int(255 * min(1, 2 - 2 * v)), int(255 * min(1, 2 * v))), -1)
+    cv2.addWeighted(tint, 0.3, canvas, 0.7, 0, canvas)
+    worst = list(np.argsort(err)[::-1][:3])
+    for i, (x0, y0, x1, y1) in enumerate(cells):
+        cv2.rectangle(canvas, (x0, y0), (x1, y1), (90, 90, 90), 1)
+        label = f"{err[i]:.0f} px"
+        if i in worst:
+            cv2.rectangle(canvas, (x0 + 4, y0 + 4), (x1 - 4, y1 - 4), (255, 255, 255), 3)
+            label = f"#{worst.index(i) + 1}   {label}"
+        text(canvas, [label], y0=(y0 + y1) // 2, scale=0.7, cx=(x0 + x1) // 2)
+        if i in worst:
+            cv2.drawMarker(canvas, ((x0 + x1) // 2, (y0 + y1) // 2 + 35), (255, 255, 255), cv2.MARKER_CROSS, 24, 2)
+
+
 FILTER_LABELS = {"changepoint": "fixation", "one_euro": "One Euro"}
 
 
@@ -352,6 +379,7 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
     recent = deque(maxlen=60)  # (t, idx, features, variables) of the latest open-eye frames: what a click learns from
     mouse = {"pos": None, "until": 0.0, "click": None}
     cursor, message, message_until = False, "", 0.0
+    grid = False
 
     def on_mouse(event, x, y, *_):
         now = time.perf_counter()
@@ -391,20 +419,22 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
                 cursor = visible
                 set_cursor(cursor)
             canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
+            if grid:
+                error_grid(canvas, learning.model)
             if show:
                 posture_panel(canvas, frame, guide, tracker.outline, now)
-            if est and not cursor:  # while the mouse moves the dot is hidden: the eye would follow it instead of the real target
+            if est:
                 color = (0, 0, 255) if est.blinking else (0, 255, 0)
-            if est.ellipse and not est.blinking:  # zone that holds 90 % of the errors, faint
-                a, b, angle = est.ellipse
-                zone = canvas.copy()
-                cv2.ellipse(zone, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (90, 90, 0), -1)
-                cv2.addWeighted(zone, 0.5, canvas, 0.5, 0, canvas)
-                cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
+                if est.ellipse and not est.blinking:  # zone that holds 90 % of the errors, faint
+                    a, b, angle = est.ellipse
+                    zone = canvas.copy()
+                    cv2.ellipse(zone, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (90, 90, 0), -1)
+                    cv2.addWeighted(zone, 0.5, canvas, 0.5, 0, canvas)
+                    cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
                 cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
             keys = f"FPS {fps:.0f}   m: menu   Echap: quitter" + ("   p: silhouette" if guide is not None else "")
             keys += f"   f: filtre ({FILTER_LABELS[tracker.filter_kind]})"
-            lines = [keys + ("   c: rafraichir   u: annuler   clic: corriger" if learning else ""), label]
+            lines = [keys + ("   e: grille d'erreur   c: rafraichir   u: annuler   clic: corriger" if learning else ""), label]
             if learning:
                 lines += [learning_status(learning.model, learning.name), message if now < message_until else ""]
             text(canvas, lines, y0=40, scale=0.7, step=32)
@@ -418,6 +448,8 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
                 tracker.use_filter("one_euro" if tracker.filter_kind == "changepoint" else "changepoint")
             if k in (ord("m"), ord("r")):
                 return True
+            if k == ord("e") and learning:
+                grid = not grid
             if k == ord("c") and learning:
                 results = learning.learn(refresh(cam, tracker, screen, learning))
                 errors = [error for ok, error in results if ok]

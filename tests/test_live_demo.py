@@ -25,7 +25,6 @@ class _Cam:
 class _Tracker:
     """Sees the same synthetic face every frame."""
     outline = None
-
     filter_kind = "changepoint"
 
     def use_filter(self, kind):
@@ -96,6 +95,23 @@ def test_a_click_corrects_the_estimate_and_u_takes_it_back(tmp_path, monkeypatch
     _window(monkeypatch, {2: ("key", ord("u")), 3: ("key", ord("m"))})
     assert app.live(cam, tracker, (1000, 600), learning=learning) is True
     assert not model.labels and not load_labels(learning.data)
+
+
+def test_e_shows_the_grid_and_the_dot_stays_while_the_mouse_moves(tmp_path, monkeypatch):
+    _, tracker, learning, cam = _learning(tmp_path, monkeypatch)
+    box = _window(monkeypatch, {3: ("key", ord("e")), 6: ("move", (10, 10)), 7: ("move", (20, 20)), 10: ("key", 27)})
+    app.live(cam, tracker, (1000, 600), learning=learning)
+    plain, grid, moving = box["shown"][1], box["shown"][4], box["shown"][8]
+    assert plain[550, 20].sum() == 0 and grid[550, 20].sum() > 0  # the bottom-left cell is tinted
+    green = lambda image: int((image == (0, 255, 0)).all(axis=2).sum())
+    assert green(grid) > 1000 and green(moving) > 1000
+
+
+def test_the_live_screen_waits_without_a_face(tmp_path, monkeypatch):
+    _, tracker, learning, cam = _learning(tmp_path, monkeypatch)
+    tracker.estimate = lambda frame: None
+    _window(monkeypatch, {3: ("key", 27)})
+    assert app.live(cam, tracker, (1000, 600), learning=learning) is False
 
 
 def test_f_switches_the_filter(tmp_path, monkeypatch):

@@ -30,6 +30,7 @@ HGB_GRID = {"max_depth": [2, 3], "learning_rate": [0.03, 0.1]}
 LIVE_PRIOR_PX = 40.0  # size of the corrections the live labels may ask for
 LIVE_LABELS = 24  # shortcut: the live map keeps the latest labels only, the posture of older ones is gone; replayed up to 18
 JUDGE_LABELS = 12  # labels over which the live map must do at least as well as the base model
+SAME_AREA = 0.15  # of the screen: two measurements closer than this are of the same area
 LABEL_MAX_PX = 300.0  # a live label further than this from the estimate is refused: the user was not looking there
 
 
@@ -260,8 +261,14 @@ class PerAxisModel(GazeModel):
         return len(last) < JUDGE_LABELS or float(np.median([p[3] - p[2] for p in last])) <= 0
 
     def weak_points(self) -> np.ndarray:
-        """(n, 3) x, y px and error px of every target measured, calibration and live: input of protocol.refresh_targets."""
-        return np.vstack([self.seen, *([*p[1], p[3]] for p in self.labels)])
+        """(n, 3) x, y px and error px of the targets measured, calibration and live: what the grid and the refresh dots aim at.
+        A live measurement replaces the older ones around it, so an area that got better stops showing as weak."""
+        scale = np.asarray(self.screen_size, float)
+        points = self.seen
+        for _, target, _, error, _ in self.labels:
+            far = np.hypot(*((points[:, :2] - target) / scale).T) > SAME_AREA
+            points = np.vstack([points[far], [*target, error]])
+        return points
 
     def predict(self, X):
         raise NotImplementedError("a per-axis model needs the whole frame: use predict_frame")

@@ -134,3 +134,13 @@ def test_the_calibration_map_ignores_the_history_rows():
     old.y = old.y + 200  # another day, another shift
     model = PerAxisModel(SCREEN).fit_dataset(concat_datasets([old, last]), n_last=len(last.t))
     assert len(model.seen) == len(np.unique(last.group))
+
+
+def test_a_live_measurement_replaces_the_older_ones_of_its_area():
+    model = PerAxisModel(SCREEN).fit_dataset(_session()[0])
+    x, y, _ = model.seen[0]
+    assert model.add_label(model.corrected(np.array([x, y]))[0], (x, y))
+    points = model.weak_points()
+    near = np.hypot(*((points[:, :2] - (x, y)) / np.array(SCREEN)).T) <= 0.15
+    assert near.sum() == 1 and points[near][0, 2] == model.labels[0][3]
+    assert len(points) < len(model.seen) + 1

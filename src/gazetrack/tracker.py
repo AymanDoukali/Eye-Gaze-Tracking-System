@@ -41,6 +41,7 @@ class GazeTracker:
         self._blink_until = -np.inf  # eyelid still moving until then
         self._last: GazeEstimate | None = None
         self.outline = None  # face outline (36 points, camera px) of the latest observed frame, None without a face
+        self.features: Features | None = None  # of the latest observed frame
 
     def observe(self, frame: np.ndarray, t: float | None = None) -> Features | None:
         """Features of the face in `frame`, or None if no face is found. `t`: capture time on the
@@ -48,10 +49,12 @@ class GazeTracker:
         now = time.perf_counter() if t is None else t
         face = self._landmarker.detect(frame, now)
         self.outline = None if face is None else np.asarray(face.points)[list(FACE_OVAL), :2]
+        self.features = None
         if face is None:
             return None
         feats = extract_features(face.points, face.pose)
         feats.raw = face
+        self.features = feats
         legacy = self._blink(now, feats.ear)  # always fed: it is the fallback until the model knows the open-eye EAR
         if self.model is not None and self.model.ear_coef is not None and self._last is not None:
             feats.blinking = self.model.is_blink(feats.ear, self._last.y, feats.vector[5])

@@ -44,6 +44,17 @@ The teacher needs 0.3 s per frame and the cache of `scripts/dl_features.py`. Mod
 on the profile's last complete session, nothing is saved. After a calibration (complete or quick) a **configuration menu** opens, the same as the demo's: the configuration of x, of y, and the data the
 models are trained on, **the last calibration alone** or **every complete session of the profile** (the history). Echap keeps the model fitted at the end of the
 calibration (MLP on the 6 base variables, trained on this session + the history). Then the live dot; `m` goes back to the menu.
+
+**Learning while it runs** (with a model chosen in the configuration menu). The regressors stay as the calibration left them;
+a small local error map (a Gaussian process on the screen position) is added on top, learned from labels given live:
+`c` shows 6 dots (~20 s), placed first where the model is weak; a **click** says "I was looking there" (move the mouse: the cursor
+appears and the green dot hides, look at the spot, click); `u` cancels the last label. A label more than 300 px from the estimate, or
+given while the gaze was moving, is refused. The screen shows the error measured on the latest labels *before* they were learned,
+for the running model and for the base model; if the map does worse over the last 12 labels, the base model is used again.
+Labels go to their own dataset, `data/<user>/continuous/<calibration>/`, never used to train a base model. Checkpoints are written
+every 6 labels and when leaving the live screen, in `data/<user>/checkpoints/<calibration>-<x>-<y>/` (`ckpt-000` is the base, none
+is overwritten); the demo then offers to resume from the latest state, an earlier checkpoint or the base. A new calibration starts
+a new base. `scripts/replay_corrections.py` replays all this on recorded sessions (~40 s).
 The live screen shows, bottom right, the camera with the face outline of the last calibration (thick, green once your live outline matches)
 and what to do to sit where you were while the points were taken; `p` hides it. The UniGaze **student** (`unistudent`: ResNet18 on the
 ETH-XGaze-normalised face, ~45 ms per frame, `scripts/distill_unigaze_data.py` then `scripts/train_unistudent.py`) is the default for y.
@@ -78,7 +89,8 @@ is fitted. It needs no camera or window, so it is tested with a simulated user. 
 
 ```
 src/gazetrack/   camera, recording, landmarks, features, filters, model, tracker,
-                 protocol (plan, fixation gate, checks), runner (session generator), session (schema 3, labels)
+                 protocol (plan, fixation gate, checks), runner (session generator), session (schema 3, labels),
+                 continuous (labels given live, their dataset, checkpoints)
 demo/app.py      full-screen calibration + live dot
 tests/           pytest on synthetic data (no webcam needed)
 ```

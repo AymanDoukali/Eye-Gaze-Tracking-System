@@ -4,7 +4,8 @@ A menu opens with the session: complete calibration (~3.5 min), quick calibratio
 one on this screen) or demo. A calibration is followed by the live gaze dot; the demo asks which model configuration
 x and y use (trained on the profile's last complete session), then shows the live dot. `--user NAME` keeps one person's
 sessions and model in data/NAME/. Every session is saved raw: schema-3 `.npz` + the video of all captured frames
-(see gazetrack/session.py).
+(see gazetrack/session.py). The live screen keeps learning from a 6-dot refresh (c) and from corrections by click
+(see gazetrack/continuous.py).
 """
 import argparse
 import ctypes
@@ -13,6 +14,7 @@ import hashlib
 import subprocess
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from gazetrack.axis_model import CONFIGS, DEFAULT, PerAxisModel, l2cs_missing, s
 from gazetrack.camera import Webcam
 from gazetrack.camera_tune import tune
 from gazetrack.config import (
+    BLINK_RHO,
     CAMERA_HFOV_DEG,
     CAMERA_OFFSET_MM,
     CONFIG_PATH,
@@ -36,8 +39,9 @@ from gazetrack.config import (
     USE_HISTORY,
     WINDOW_NAME,
 )
+from gazetrack.continuous import LiveLearning, Refresh, click_frames, load_labels
 from gazetrack.history import load_history
-from gazetrack.protocol import HeadGuide
+from gazetrack.protocol import HeadGuide, refresh_targets
 from gazetrack.recording import VideoRecorder, check_disk
 from gazetrack.runner import Frame, Runner
 from gazetrack.session import SessionRecorder, is_schema3, load_session3
@@ -45,6 +49,8 @@ from gazetrack.session import SessionRecorder, is_schema3, load_session3
 WIN = WINDOW_NAME
 GREY = 118
 EAR_CM = 3.0  # corner-to-corner width of an eye, to estimate the distance from the camera
+CURSOR_S = 2.0  # the mouse cursor stays this long after the last movement
+MESSAGE_S = 3.0  # ... and the answer to a click or a key this long
 
 
 def text(canvas, lines, y0=None, color=(255, 255, 255), scale=0.9, step=45, cx=None):
@@ -264,6 +270,7 @@ def pick_and_train(screen, folder, last, escape):
         return None
     cx, cy, full = chosen
     model = train_demo_model(screen, last, cx, cy, sessions if full else ())
+    model.calibration_path = str(last)
     left_out = f" ({len(model.skipped)} sans video exploitable)" if model.skipped else ""
     return model, f"x : {CONFIGS[cx].label}   |   y : {CONFIGS[cy].label}   |   {'historique' if full else 'derniere calibration'}{left_out}"
 
@@ -292,35 +299,150 @@ def posture_panel(canvas, frame, guide, live_outline, t, width=420):
     cv2.putText(canvas, hint, (x0, y0 + th + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 220, 0) if guide.matched else (0, 120, 255), 2)
 
 
-def live(cam, tracker, screen, label="", guide=None):
+def set_cursor(show):
+    ctypes.windll.user32.ShowCursor(bool(show))  # a counter: call it on changes only
+
+
+def learning_status(model, name) -> str:
+    """One line: which checkpoint runs, how many points it learned, and the error measured on the latest ones before learning them."""
+    line = f"{name}   |   points appris : {len(model.labels)}"
+    recent = model.recent_errors()
+    if recent:
+        base, current = recent
+        shown = current if model.live_ok else base
+        line += f"   |   erreur mesuree : {shown:.0f} px (modele de base : {base:.0f})"
+        if not model.live_ok:
+            line += "   |   correction moins bonne : modele de base utilise"
+        if shown > 1.5 * model.target_error_px:
+            line += "   |   c : rafraichissement conseille"
+    return line
+
+
+def refresh(cam, tracker, screen, learning):
+    """The dots of a live refresh, then the variables of the kept frames. Returns the trials for `LiveLearning.learn`
+    (Echap keeps the dots already accepted)."""
+    model = learning.model
+    targets = refresh_targets(screen, model.weak_points(), seed=int(time.time()) % 100000)
+    sigma = learning.meta.get("sigma0") or np.full(6, PROTO["sigma0_min"])
+    run = Refresh(targets, sigma, learning.meta.get("rho") or BLINK_RHO)
+    idx = -1
+    while not run.done:
+        frame, t, idx, _ = cam.read_timed(idx)
+        run.push(t, idx, tracker.observe(frame, t), frame)
+        if run.done:
+            break
+        canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
+        target(canvas, run.target, run.progress)
+        text(canvas, [f"Regardez le point ({run.total - len(run.queue) + 1}/{run.total})   Echap : arreter"], y0=40, scale=0.7)
+        cv2.imshow(WIN, canvas)
+        if cv2.waitKey(1) & 0xFF == ESC:
+            break
+    canvas = np.full((screen[1], screen[0], 3), GREY, np.uint8)
+    text(canvas, ["Apprentissage..."])
+    cv2.imshow(WIN, canvas)
+    cv2.waitKey(1)
+    return [(xy, "refresh", [(t, i, f, model.values(f, image)) for t, i, f, image in frames]) for xy, frames in run.accepted]
+
+
+def live(cam, tracker, screen, label="", guide=None, learning=None):
     last_t, fps, show, idx = time.monotonic(), 0.0, guide is not None, -1
-    while True:
-        frame, _, idx, _ = cam.read_timed(idx)  # the newest frame, at once if one arrived while we computed (read() always waited for the next)
-        est = tracker.estimate(frame)
-        now = time.monotonic()
-        fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
-        last_t = now
-        canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
-        if show:
-            posture_panel(canvas, frame, guide, tracker.outline, now)
-        if est:
-            color = (0, 0, 255) if est.blinking else (0, 255, 0)
+    recent = deque(maxlen=60)  # (t, idx, features, variables) of the latest open-eye frames: what a click learns from
+    mouse = {"pos": None, "until": 0.0, "click": None}
+    cursor, message, message_until = False, "", 0.0
+
+    def on_mouse(event, x, y, *_):
+        now = time.perf_counter()
+        if event == cv2.EVENT_MOUSEMOVE and (x, y) != mouse["pos"]:
+            if mouse["pos"] is not None:  # the first event only says where the mouse was left
+                mouse["until"] = now + CURSOR_S
+            mouse["pos"] = (x, y)
+        elif event == cv2.EVENT_LBUTTONDOWN:
+            if now < mouse["until"]:
+                mouse["click"] = (x, y, now)
+            else:  # a click with no cursor on screen (to focus the window) only shows it
+                mouse["until"] = now + CURSOR_S
+
+    if learning:
+        cv2.setMouseCallback(WIN, on_mouse)
+    try:
+        while True:
+            frame, t, idx, _ = cam.read_timed(idx)  # the newest frame, at once if one arrived while we computed
+            est = tracker.estimate(frame)
+            now = time.monotonic()
+            fps = 0.9 * fps + 0.1 / max(now - last_t, 1e-6)
+            last_t = now
+            if learning and est and not est.blinking:
+                recent.append((t, idx, tracker.features, learning.model.last_values))
+            if mouse["click"]:
+                x, y, t_click = mouse["click"]
+                mouse["click"] = None
+                frames, why = click_frames(learning.model, recent, t_click)
+                if frames:
+                    [(ok, error)] = learning.learn([((x, y), "click", frames)])
+                    message = f"Corrige (l'erreur etait de {error:.0f} px)" if ok else f"Refuse : {error:.0f} px de l'estimation, trop loin"
+                else:
+                    message = f"Refuse : {why}"
+                message_until = now + MESSAGE_S
+            visible = time.perf_counter() < mouse["until"]
+            if visible != cursor:
+                cursor = visible
+                set_cursor(cursor)
+            canvas = np.zeros((screen[1], screen[0], 3), np.uint8)
+            if show:
+                posture_panel(canvas, frame, guide, tracker.outline, now)
+            if est and not cursor:  # while the mouse moves the dot is hidden: the eye would follow it instead of the real target
+                color = (0, 0, 255) if est.blinking else (0, 255, 0)
             if est.ellipse and not est.blinking:  # zone that holds 90 % of the errors, faint
                 a, b, angle = est.ellipse
                 zone = canvas.copy()
                 cv2.ellipse(zone, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (90, 90, 0), -1)
                 cv2.addWeighted(zone, 0.5, canvas, 0.5, 0, canvas)
                 cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
-            cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
-        text(canvas, [f"FPS {fps:.0f}   m: menu   Echap: quitter" + ("   p: silhouette" if guide is not None else ""), label], y0=40, scale=0.7, step=32)
-        cv2.imshow(WIN, canvas)
-        k = cv2.waitKey(1) & 0xFF
-        if k == 27:
-            return False
-        if k == ord("p") and guide is not None:
-            show = not show
-        if k in (ord("m"), ord("r")):
-            return True
+                cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
+            keys = f"FPS {fps:.0f}   m: menu   Echap: quitter" + ("   p: silhouette" if guide is not None else "")
+            lines = [keys + ("   c: rafraichir   u: annuler   clic: corriger" if learning else ""), label]
+            if learning:
+                lines += [learning_status(learning.model, learning.name), message if now < message_until else ""]
+            text(canvas, lines, y0=40, scale=0.7, step=32)
+            cv2.imshow(WIN, canvas)
+            k = cv2.waitKey(1) & 0xFF
+            if k == ESC:
+                return False
+            if k == ord("p") and guide is not None:
+                show = not show
+            if k in (ord("m"), ord("r")):
+                return True
+            if k == ord("c") and learning:
+                results = learning.learn(refresh(cam, tracker, screen, learning))
+                errors = [error for ok, error in results if ok]
+                message = f"{len(errors)} points appris" + (f" (erreur avant : {np.median(errors):.0f} px)" if errors else "")
+                message_until, idx = time.monotonic() + MESSAGE_S, -1
+                recent.clear()
+                mouse["click"] = None
+            if k == ord("u") and learning:
+                message = "Dernier point annule" if learning.undo() else "Aucun point a annuler"
+                message_until = now + MESSAGE_S
+    finally:
+        if learning:
+            cv2.setMouseCallback(WIN, lambda *_: None)
+            if cursor:
+                set_cursor(False)
+            learning.checkpoint()
+
+
+def start_learning(screen, folder, model) -> LiveLearning:
+    """The live dataset and checkpoints of `model`; when earlier points exist, a menu picks where to resume from."""
+    learning = LiveLearning(folder, model.calibration_path, model)
+    older = learning.checkpoints()
+    if len(older) > 1 or load_labels(learning.data):
+        earlier = older[1:-1][::-1][:6]  # newest first; the latest has its own entry, the base too
+        numbers = [None, *[n for n, _ in earlier], 0]
+        names = [f"Dernier etat (ckpt-{older[-1][0]:03d} et les points suivants)",
+                 *[f"ckpt-{n:03d} : {info['n_labels']} points, {info['date'].replace('T', ' ')}" for n, info in earlier],
+                 "Modele de base (calibration seule)"]
+        choice = menu(screen, "Points appris : reprendre depuis", [(name, True) for name in names])
+        learning.restore(numbers[choice or 0])
+    return learning
 
 
 UP, DOWN, LEFT, RIGHT, ENTER, ESC, TAB = 2490368, 2621440, 2424832, 2555904, 13, 27, 9  # cv2.waitKeyEx on Windows
@@ -429,6 +551,7 @@ def main():
         with Webcam() as cam:
             mode = None if args.load else "menu"
             while True:
+                learning = None  # only a per-axis model learns while it runs (not a loaded model, not the one of the calibration)
                 if mode == "menu":
                     complete = last_session(folder, screen, "complete") or last_session(folder, screen)
                     entry = menu(screen, "Eye-gaze tracking", [
@@ -455,13 +578,15 @@ def main():
                     picked = pick_and_train(screen, folder, last, "garder le modele de la calibration") if action == "start" else None
                     if picked:
                         tracker.model, label = picked
+                        learning = start_learning(screen, folder, tracker.model)
                 elif mode == "demo":
                     picked = pick_and_train(screen, folder, last_session(folder, screen)[0], "retour")
                     if picked is None:
                         mode = "menu"
                         continue
                     tracker.model, label = picked
-                if not live(cam, tracker, screen, label, posture_guide(folder, screen)):
+                    learning = start_learning(screen, folder, tracker.model)
+                if not live(cam, tracker, screen, label, posture_guide(folder, screen), learning):
                     break
                 mode = "menu"
     finally:

@@ -41,6 +41,7 @@ class SessionRecorder:
         self._trials: list[dict] = []
         self._evt: list[tuple] = []
         self.cap = np.zeros((0, 4))  # filled from VideoRecorder.close()
+        self.extra: dict = {}  # more arrays to store beside the schema (the live dataset keeps the model variables)
 
     def add_frame(self, t: float, idx: int, feats) -> None:
         """`feats`: tracker.observe() result, None if no face."""
@@ -99,7 +100,7 @@ class SessionRecorder:
             self.meta["status"] = status
         tmp = self.path.with_suffix(".tmp")
         with open(tmp, "wb") as fh:
-            np.savez_compressed(fh, schema=SCHEMA, meta_json=json.dumps(self.meta, default=str), **self._arrays())
+            np.savez_compressed(fh, schema=SCHEMA, meta_json=json.dumps(self.meta, default=str), **self._arrays(), **self.extra)
         os.replace(tmp, self.path)
 
 

@@ -107,6 +107,17 @@ def test_e_shows_the_grid_and_the_dot_stays_while_the_mouse_moves(tmp_path, monk
     assert green(grid) > 1000 and green(moving) > 1000
 
 
+def test_the_grid_counts_the_points_of_each_cell(tmp_path, monkeypatch):
+    model, *_ = _learning(tmp_path, monkeypatch)
+    spot = model.corrected(np.array([100.0, 100.0]))[0]
+    assert model.add_label([100.0, 100.0], spot)
+    lines = []
+    monkeypatch.setattr(app, "text", lambda canvas, new, **_: lines.append(new[1]))
+    app.error_grid(np.zeros((int(SCREEN[1]), int(SCREEN[0]), 3), np.uint8), model)
+    calib, live = zip(*[(int(s.split()[0]), int(s.split()[3])) for s in lines], strict=True)
+    assert len(lines) == 15 and sum(calib) == len(model.seen) and sum(live) == live[0] == 1
+
+
 def test_the_live_screen_waits_without_a_face(tmp_path, monkeypatch):
     _, tracker, learning, cam = _learning(tmp_path, monkeypatch)
     tracker.estimate = lambda frame: None

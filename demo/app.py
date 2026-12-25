@@ -348,13 +348,18 @@ GRID = (5, 3)  # columns, rows of the error grid
 
 
 def error_grid(canvas, model):
-    """Each cell tinted by the error measured around it (green: the lowest, red: the highest), the 3 worst numbered."""
+    """Each cell tinted by the error measured around it (green: the lowest, red: the highest), the 3 worst numbered, with the number
+    of calibration targets and of learned live points inside it."""
     h, w = canvas.shape[:2]
     cols, rows = GRID
     cw, ch = w / cols, h / rows
     err = local_error((w, h), model.weak_points(), [((c + 0.5) * cw, (r + 0.5) * ch) for r in range(rows) for c in range(cols)])
     level = (err - err.min()) / max(np.ptp(err), 1e-6)
     cells = [(int(i % cols * cw), int(i // cols * ch), int((i % cols + 1) * cw), int((i // cols + 1) * ch)) for i in range(len(err))]
+    def count(points):  # (n, 2) px -> number in each cell, same order as `cells`
+        return np.histogram2d(points[:, 1], points[:, 0], bins=(rows, cols), range=((0, h), (0, w)))[0].ravel().astype(int)
+
+    calib, live_points = count(model.seen), count(np.array([p[1] for p in model.labels]).reshape(-1, 2))
     tint = canvas.copy()
     for (x0, y0, x1, y1), v in zip(cells, level, strict=True):
         cv2.rectangle(tint, (x0, y0), (x1, y1), (0, int(255 * min(1, 2 - 2 * v)), int(255 * min(1, 2 * v))), -1)
@@ -366,9 +371,9 @@ def error_grid(canvas, model):
         if i in worst:
             cv2.rectangle(canvas, (x0 + 4, y0 + 4), (x1 - 4, y1 - 4), (255, 255, 255), 3)
             label = f"#{worst.index(i) + 1}   {label}"
-        text(canvas, [label], y0=(y0 + y1) // 2, scale=0.7, cx=(x0 + x1) // 2)
+        text(canvas, [label, f"{calib[i]} calib + {live_points[i]} appris"], y0=(y0 + y1) // 2, scale=0.7, step=32, cx=(x0 + x1) // 2)
         if i in worst:
-            cv2.drawMarker(canvas, ((x0 + x1) // 2, (y0 + y1) // 2 + 35), (255, 255, 255), cv2.MARKER_CROSS, 24, 2)
+            cv2.drawMarker(canvas, ((x0 + x1) // 2, (y0 + y1) // 2 + 70), (255, 255, 255), cv2.MARKER_CROSS, 24, 2)
 
 
 FILTER_LABELS = {"changepoint": "fixation", "one_euro": "One Euro"}

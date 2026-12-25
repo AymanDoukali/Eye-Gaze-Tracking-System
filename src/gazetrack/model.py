@@ -36,6 +36,7 @@ class GazeModel:
 
     kind = "ridge"  # class defaults: models saved before these attributes existed still load
     cov_px = None
+    noise_px = None  # per axis, frame-to-frame std of the estimate while the gaze is still (input of the live filter)
     n_history = 0
     ear_coef = None  # open-eye EAR ~ a + b*y/H + c*head_pitch, see expected_ear
     blink_rho = BLINK_RHO

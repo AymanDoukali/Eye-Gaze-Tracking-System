@@ -344,6 +344,9 @@ def refresh(cam, tracker, screen, learning):
     return [(xy, "refresh", [(t, i, f, model.values(f, image)) for t, i, f, image in frames]) for xy, frames in run.accepted]
 
 
+FILTER_LABELS = {"changepoint": "fixation", "one_euro": "One Euro"}
+
+
 def live(cam, tracker, screen, label="", guide=None, learning=None):
     last_t, fps, show, idx = time.monotonic(), 0.0, guide is not None, -1
     recent = deque(maxlen=60)  # (t, idx, features, variables) of the latest open-eye frames: what a click learns from
@@ -400,6 +403,7 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
                 cv2.ellipse(canvas, (int(est.x), int(est.y)), (int(a), int(b)), angle, 0, 360, (200, 200, 0), 2)
                 cv2.circle(canvas, (int(est.x), int(est.y)), 25, color, -1)
             keys = f"FPS {fps:.0f}   m: menu   Echap: quitter" + ("   p: silhouette" if guide is not None else "")
+            keys += f"   f: filtre ({FILTER_LABELS[tracker.filter_kind]})"
             lines = [keys + ("   c: rafraichir   u: annuler   clic: corriger" if learning else ""), label]
             if learning:
                 lines += [learning_status(learning.model, learning.name), message if now < message_until else ""]
@@ -410,6 +414,8 @@ def live(cam, tracker, screen, label="", guide=None, learning=None):
                 return False
             if k == ord("p") and guide is not None:
                 show = not show
+            if k == ord("f"):
+                tracker.use_filter("one_euro" if tracker.filter_kind == "changepoint" else "changepoint")
             if k in (ord("m"), ord("r")):
                 return True
             if k == ord("c") and learning:

@@ -174,6 +174,10 @@ class PerAxisModel(GazeModel):
         self.target_error_px, self.seen = float(np.median(error)), np.c_[m[:, :2], error]
         self.cov_px = np.cov(residual[ok].T) * ELLIPSE_COV_SCALE  # before the maps: a little wide, they gain ~5 px on a fresh calibration
         self.cv_error_px = float(np.linalg.norm(residual[ok], axis=1).mean())
+        fix = last & (ds.kind == "fixation")  # one target per group: what moves around its median is noise
+        if fix.any():
+            still = [residual[fix & (ds.group == g)] for g in np.unique(ds.group[fix])]
+            self.noise_px = np.std(np.vstack([r - np.median(r, axis=0) for r in still]), axis=0)
         A = np.c_[np.ones(len(Y)), Y[:, 1], ds.feat[FEATURE_NAMES[5]]]  # open-eye EAR ~ a + b y/H + c head pitch (GazeModel.fit)
         self.ear_coef = np.linalg.lstsq(A, ds.feat["ear"], rcond=None)[0]
         return self

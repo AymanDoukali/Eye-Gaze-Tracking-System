@@ -26,6 +26,11 @@ class _Tracker:
     """Sees the same synthetic face every frame."""
     outline = None
 
+    filter_kind = "changepoint"
+
+    def use_filter(self, kind):
+        self.filter_kind = kind
+
     def __init__(self, model):
         _, pts, pose, _ = _session()
         points = np.c_[pts[7], np.zeros(len(pts[7]))]
@@ -91,6 +96,13 @@ def test_a_click_corrects_the_estimate_and_u_takes_it_back(tmp_path, monkeypatch
     _window(monkeypatch, {2: ("key", ord("u")), 3: ("key", ord("m"))})
     assert app.live(cam, tracker, (1000, 600), learning=learning) is True
     assert not model.labels and not load_labels(learning.data)
+
+
+def test_f_switches_the_filter(tmp_path, monkeypatch):
+    _, tracker, _, cam = _learning(tmp_path, monkeypatch)
+    _window(monkeypatch, {2: ("key", ord("f")), 3: ("key", 27)})
+    app.live(cam, tracker, (1000, 600))
+    assert tracker.filter_kind == "one_euro"
 
 
 def test_a_click_with_no_cursor_on_screen_teaches_nothing(tmp_path, monkeypatch):

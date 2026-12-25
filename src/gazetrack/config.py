@@ -48,6 +48,10 @@ BLINK_PAD_AFTER_S = _c["blink"]["pad_after_s"]
 PROTO = _c["protocol"]  # read by name in gazetrack.protocol
 LAG_PRIOR_S = PROTO["lag_prior_s"]
 
+FILTER_KIND = _c["filter"]["kind"]
+FILTER_THRESHOLD = _c["filter"]["threshold"]
+FILTER_MEMORY = _c["filter"]["memory"]
+FILTER_NOISE_PX = _tuple(_c["filter"]["noise_px"])
 FILTER_MIN_CUTOFF = _c["filter"]["min_cutoff"]
 FILTER_BETA = _c["filter"]["beta"]
 

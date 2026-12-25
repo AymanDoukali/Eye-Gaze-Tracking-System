@@ -37,6 +37,7 @@ def test_per_axis_model_predicts_a_live_frame_like_its_training_rows(cx, cy):
     pred = model.predict_frame(feats)[0]
     assert np.abs(pred - y[7]).max() < 25
     assert model.ellipse() is not None and model.ear_coef is not None and model.cv_error_px < 60
+    assert model.noise_px.shape == (2,) and (model.noise_px < 60).all()  # measured on the fixations, per axis
 
 
 def test_each_axis_uses_its_own_variables():

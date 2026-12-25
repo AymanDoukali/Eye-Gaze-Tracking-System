@@ -8,11 +8,15 @@ import numpy as np
 from gazetrack.config import (
     BLINK_PAD_AFTER_S,
     FILTER_BETA,
+    FILTER_KIND,
+    FILTER_MEMORY,
     FILTER_MIN_CUTOFF,
+    FILTER_NOISE_PX,
+    FILTER_THRESHOLD,
     MODEL_TASK_PATH,
 )
 from gazetrack.features import BlinkDetector, Features, extract_features
-from gazetrack.filters import OneEuroFilter
+from gazetrack.filters import ChangepointFilter, OneEuroFilter
 from gazetrack.landmarks import FaceLandmarker
 from gazetrack.model import GazeModel
 from gazetrack.protocol import FACE_OVAL
@@ -36,12 +40,20 @@ class GazeTracker:
         self.screen_size = tuple(screen_size)
         self.model = model
         self._landmarker = FaceLandmarker(model_path)
-        self._filter = OneEuroFilter(FILTER_MIN_CUTOFF, FILTER_BETA)
+        self.use_filter(FILTER_KIND)
         self._blink = BlinkDetector()
         self._blink_until = -np.inf  # eyelid still moving until then
         self._last: GazeEstimate | None = None
         self.outline = None  # face outline (36 points, camera px) of the latest observed frame, None without a face
         self.features: Features | None = None  # of the latest observed frame
+
+    def use_filter(self, kind: str) -> None:
+        """Smoothing of `estimate()`: "changepoint" or "one_euro", started afresh."""
+        if kind not in ("changepoint", "one_euro"):
+            raise ValueError(f"unknown filter {kind!r}: changepoint or one_euro")
+        self.filter_kind = kind
+        self._filter = (ChangepointFilter(FILTER_NOISE_PX, FILTER_THRESHOLD, FILTER_MEMORY) if kind == "changepoint"
+                        else OneEuroFilter(FILTER_MIN_CUTOFF, FILTER_BETA))
 
     def observe(self, frame: np.ndarray, t: float | None = None) -> Features | None:
         """Features of the face in `frame`, or None if no face is found. `t`: capture time on the
@@ -75,6 +87,8 @@ class GazeTracker:
         if feats.blinking or now < self._blink_until:
             feats.blinking = True
             return GazeEstimate(self._last.x, self._last.y, True, self._last.ellipse) if self._last else None
+        if self.filter_kind == "changepoint":
+            self._filter.noise_px = FILTER_NOISE_PX if self.model.noise_px is None else self.model.noise_px
         x, y = self._filter(self.model.predict_frame(feats, frame)[0], now)
         self._last = GazeEstimate(float(x), float(y), False, self.model.ellipse())
         return self._last

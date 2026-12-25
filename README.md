@@ -4,7 +4,7 @@ Estimate **approximately where you look on screen** with a plain webcam (Windows
 
 Pipeline: MediaPipe Face Landmarker (478 landmarks incl. iris + head pose) → per-eye iris position
 in the eye's own frame + head pose → small MLP calibrated on your own gaze and on the earlier sessions
-recorded on the same screen → One Euro smoothing. The live dot comes with an ellipse holding 90 % of
+recorded on the same screen → smoothing that holds still while the gaze does (`f` in the demo: One Euro instead). The live dot comes with an ellipse holding 90 % of
 the model's errors: the zone you are looking at, not a pixel.
 
 > Precision: **not measured yet.** A webcam without infrared typically gives 2-5° of visual angle
